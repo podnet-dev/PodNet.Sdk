@@ -5,7 +5,10 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $feed = (Resolve-Path $SdkFeed).Path
-if (-not (Test-Path (Join-Path $feed 'PodNet.Sdk.0.1.0-preview.1.nupkg'))) { throw 'SDK candidate not found in feed' }
+$sdkVersion = '0.1.0-preview.2'
+$toolId = 'DotNet.ReproducibleBuilds'
+$toolVersion = '2.0.5'
+if (-not (Test-Path (Join-Path $feed "PodNet.Sdk.$sdkVersion.nupkg"))) { throw 'SDK candidate not found in feed' }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("podnet-template-gate-" + [guid]::NewGuid())
 $old = @{}
 foreach ($key in 'DOTNET_CLI_HOME','NUGET_PACKAGES','DOTNET_SKIP_FIRST_TIME_EXPERIENCE','DOTNET_NOLOGO','DOTNET_CLI_USE_MSBUILD_SERVER','MSBUILDDISABLENODEREUSE') { $old[$key] = [Environment]::GetEnvironmentVariable($key) }
@@ -22,6 +25,18 @@ function Invoke-Dotnet([string[]] $Arguments, [bool] $ExpectFailure = $false) {
   }
 }
 function Require([bool] $Condition, [string] $Message) { if (-not $Condition) { throw $Message } }
+function Check-Restore($Root, $Project, $Framework) {
+  $graphs = @(Get-ChildItem -LiteralPath (Join-Path $Root 'artifacts/obj') -Recurse -Filter 'project.assets.json' | ForEach-Object {
+    Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json -AsHashtable
+  } | Where-Object { $_.project.restore.projectPath -eq $Project })
+  Require ($graphs.Count -eq 1) "Missing or ambiguous restore graph for $Project"
+  $graph = $graphs[0]
+  $dependency = $graph.project.frameworks[$Framework].dependencies[$toolId]
+  Require ($dependency.version -eq "[$toolVersion, $toolVersion]" -and $dependency.suppressParent -eq 'All') "$Project did not restore an exact, private $toolId requirement for $Framework"
+  $resolved = @($graph.targets[$Framework].Keys | Where-Object { $_ -like "$toolId/*" })
+  Require ($resolved.Count -eq 1 -and $resolved[0] -eq "$toolId/$toolVersion") "$Project did not resolve $toolId/$toolVersion for $Framework"
+  Write-Host "PASS restore $([IO.Path]::GetFileName($Project)) ($Framework): $($resolved[0]), range=$($dependency.version), suppressParent=$($dependency.suppressParent)"
+}
 try {
   New-Item -ItemType Directory -Force $temp | Out-Null
   $env:DOTNET_CLI_HOME = Join-Path $temp 'home'
@@ -65,6 +80,8 @@ try {
     $solutions = @(Get-ChildItem $output -Filter '*.slnx' -Recurse)
     Require ($solutions.Count -eq 1) 'Expected one generated solution'
     $root = $solutions[0].DirectoryName
+    $global = Get-Content (Join-Path $root 'global.json') -Raw | ConvertFrom-Json -AsHashtable
+    Require ($global['msbuild-sdks']['PodNet.Sdk'] -ceq $sdkVersion) 'Generated SDK pin mismatch'
     $library = @(Get-ChildItem (Join-Path $root 'src') -Filter '*.csproj' -Recurse)
     $testProject = @(Get-ChildItem (Join-Path $root 'tests') -Filter '*.csproj' -Recurse)
     Require ($library.Count -eq 1 -and $testProject.Count -eq 1) 'Expected one library and one source test project'
@@ -105,6 +122,8 @@ public class AcceptanceTests
     Push-Location $root
     try {
       Invoke-Dotnet @('build',$solutions[0].FullName)
+      Check-Restore $root $library[0].FullName $tfm
+      Check-Restore $root $testProject[0].FullName 'net11.0'
       Invoke-Dotnet @('test','--project',$testProject[0].FullName) $true
       (Get-Content $testFile -Raw).Replace('Assert.IsTrue(false', 'Assert.IsTrue(true') | Set-Content $testFile
       Invoke-Dotnet @('test','--project',$testProject[0].FullName)
@@ -112,6 +131,12 @@ public class AcceptanceTests
       Invoke-Dotnet @('pack',$library[0].FullName,'-c','Release','-o',$generatedFeed,'-p:Version=1.2.3')
       $generated = @(Get-ChildItem $generatedFeed -Filter '*.nupkg' | Where-Object { $_.Name -notlike '*.symbols.nupkg' })
       Require ($generated.Count -eq 1 -and $generated[0].Name -eq "PodNet.$name.1.2.3.nupkg") 'Unexpected generated package ID'
+      $symbols = @(Get-ChildItem $generatedFeed -Filter '*.snupkg')
+      Require ($symbols.Count -eq 1 -and $symbols[0].Name -eq "PodNet.$name.1.2.3.snupkg") 'Missing or unexpected symbol package'
+      $symbolArchive = [IO.Compression.ZipFile]::OpenRead($symbols[0].FullName)
+      try {
+        Require ($null -ne $symbolArchive.GetEntry("lib/$tfm/PodNet.$name.pdb")) 'Generated symbol package is missing the library PDB'
+      } finally { $symbolArchive.Dispose() }
       $archive = [IO.Compression.ZipFile]::OpenRead($generated[0].FullName)
       try {
         $nuspec = @($archive.Entries | Where-Object FullName -like '*.nuspec')[0]
@@ -120,7 +145,10 @@ public class AcceptanceTests
         Require ($xml.package.metadata.id -eq "PodNet.$name") 'Package ID mismatch'
         Require ($xml.package.metadata.description -eq $description) 'Package description mismatch'
         Require ($xml.package.metadata.tags -eq $tags) 'Package tags mismatch'
+        $leaked = @($xml.SelectNodes("//*[local-name()='dependency']/@id") | Where-Object Value -in @($toolId,'PodNet.Sdk'))
+        Require ($leaked.Count -eq 0) 'Build tool or SDK leaked into package dependencies'
       } finally { $archive.Dispose() }
+      Write-Host "PASS pack $tfm`: $($generated[0].Name), $($symbols[0].Name) with PDB; no $toolId or PodNet.Sdk dependency"
     } finally { Pop-Location }
   }
   if ($OutputFeed) { New-Item -ItemType Directory -Force $OutputFeed | Out-Null; Copy-Item $package $OutputFeed -Force }

@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: podnet-dev/PodNet.Sdk
-          ref: afc89f91a7fc31c51a14cbbbfe5663a55a6e2144
+          ref: 926a75654f3b29e004cc6252102055ba27f9fc16
           path: .sdk-source
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
@@ -19,7 +19,7 @@ jobs:
       - name: Build SDK candidate
         shell: pwsh
         run: |
-          dotnet pack .sdk-source/sdk/PodNet.Sdk/PodNet.Sdk.csproj -c Release -o "$env:RUNNER_TEMP/sdk-feed" -p:Version=0.1.0-preview.1
+          dotnet pack .sdk-source/sdk/PodNet.Sdk/PodNet.Sdk.csproj -c Release -o "$env:RUNNER_TEMP/sdk-feed" -p:Version=0.1.0-preview.2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test actual template package
         shell: pwsh

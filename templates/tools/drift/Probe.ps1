@@ -17,17 +17,63 @@ function Check($label,$exitCode,$fact,$reason='*Ambiguous*primary*') {
     if ($SdkFeed) { $arguments+=@('-SdkFeed',$SdkFeed) }
     $output=& pwsh @arguments; $actualExit=$LASTEXITCODE
     $r=$output | ConvertFrom-Json
-    if ($actualExit -ne $exitCode -or ($fact -and ($r.deltas.Count -ne 1 -or $r.deltas[0].fact -ne $fact))) { throw "${label}: $output" }
+    if ($actualExit -ne $exitCode -or ($fact -and (Compare-Object @($fact) @($r.deltas.fact)))) { throw "${label}: $output" }
     if ($r.status -ne @('clean','drift','unable')[$exitCode] -or ($exitCode -eq 0 -and $r.deltas.Count)) { throw "${label}: $output" }
     if ($exitCode -eq 2 -and $r.reason -notlike $reason) { throw "${label}: $output" }
     Write-Host "PASS $label"
     $r
+}
+function Check-Delta($result,$expected,$actual) {
+    if ($result.deltas.Count -ne 1 -or ![object]::Equals($result.deltas[0].expected,$expected) -or ![object]::Equals($result.deltas[0].actual,$actual)) {
+        throw ($result | ConvertTo-Json -Depth 10)
+    }
+    $d = $result.deltas[0]
+    Write-Host "  $($d.fact): $($d | Select-Object expected,actual | ConvertTo-Json -Compress)"
 }
 try {
     $null=Invoke-Child dotnet $temp @('new','install',$pkg,'--debug:custom-hive',$hive)
     $root=Generate DriftProbe $TargetFramework 'Probe & description' 'extra'
     $null=Check 'generated repository' 0
     $primary=@(Get-Projects $root | Where-Object { (Relative $root $_.FullName) -like 'src/*' })[0]
+    $originalProject=[IO.File]::ReadAllText($primary.FullName)
+    $xml=[xml]$originalProject
+    $framework=$xml.SelectSingleNode('//TargetFramework').InnerText
+    $prefix="library/Release/$framework/package"
+    $group=$xml.DocumentElement.AppendChild($xml.CreateElement('ItemGroup'))
+    $group.SetAttribute('Condition','''$(Configuration)'' == ''Release''')
+    $ref=$group.AppendChild($xml.CreateElement('PackageReference'))
+    $ref.SetAttribute('Include','DotNet.ReproducibleBuilds')
+    $ref.SetAttribute('Version','[99.0.0]')
+    $ref.SetAttribute('PrivateAssets','all')
+    $xml.Save($primary.FullName)
+    Check-Delta (Check 'conditional managed tool version' 1 "$prefix/ref/DotNet.ReproducibleBuilds") '[2.0.5]' '[99.0.0]'
+    $ref.SetAttribute('Version','[2.0.5]')
+    $ref.SetAttribute('PrivateAssets','runtime;build')
+    $xml.Save($primary.FullName)
+    Check-Delta (Check 'conditional managed tool privacy' 1 "$prefix/private-assets/DotNet.ReproducibleBuilds") 'all' 'runtime;build'
+    $ref.RemoveAttribute('PrivateAssets'); $xml.Save($primary.FullName)
+    Check-Delta (Check 'missing managed tool privacy' 1 "$prefix/private-assets/DotNet.ReproducibleBuilds") 'all' ''
+    $legacy=$group.AppendChild($xml.CreateElement('PackageReference'))
+    $legacy.SetAttribute('Include','podnet.nuget.core'); $legacy.SetAttribute('Version','[99.0.0]')
+    $ref.SetAttribute('PrivateAssets','all'); $xml.Save($primary.FullName)
+    Check-Delta (Check 'conditional legacy reference outside baseline' 1 "$prefix/legacy/PodNet.NuGet.Core") $null 'present'
+    $null=$group.RemoveChild($legacy)
+    $group.RemoveAttribute('Condition')
+    $ref.SetAttribute('Include','dotnet.reproduciblebuilds')
+    $ref.RemoveAttribute('Version')
+    $ref.SetAttribute('PrivateAssets',' ALL ')
+    $xml.Save($primary.FullName)
+    $central=Join-Path $primary.DirectoryName 'Directory.Packages.props'
+    [IO.File]::WriteAllText($central,'<Project><PropertyGroup><ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally></PropertyGroup><ItemGroup><PackageVersion Include="DotNet.ReproducibleBuilds" Version="[2.0.5]" /></ItemGroup></Project>')
+    $null=Check 'equivalent CPM, case-insensitive package ID and private assets' 0
+    Remove-Item -LiteralPath $central
+    [IO.File]::WriteAllText($primary.FullName,$originalProject)
+    $globalPath=Join-Path $root 'global.json'
+    $savedGlobal=[IO.File]::ReadAllText($globalPath)
+    $g=Read-Global $globalPath; $g['msbuild-sdks']['PodNet.Sdk']='99.0.0'
+    [IO.File]::WriteAllText($globalPath,($g | ConvertTo-Json -Depth 20))
+    Check-Delta (Check 'unavailable PodNet.Sdk pin, no cascade' 1 'global.msbuild-sdks.PodNet.Sdk') '0.1.0-preview.2' '99.0.0'
+    [IO.File]::WriteAllText($globalPath,$savedGlobal)
     $xml=[xml](Get-Content -Raw -LiteralPath $primary.FullName)
     $group=$xml.DocumentElement.AppendChild($xml.CreateElement('ItemGroup'))
     $ref=$group.AppendChild($xml.CreateElement('PackageReference')); $ref.SetAttribute('Include','Probe.Unmanaged')

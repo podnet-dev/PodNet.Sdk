@@ -56,9 +56,8 @@ function Versions($items) {
     }
     $map
 }
-function Package-Facts($evaluation) {
+function Package-Facts($evaluation,$refs) {
     $central = Versions $evaluation.Items.PackageVersion
-    $refs = Versions $evaluation.Items.PackageReference
     $facts = @{}
     foreach ($id in $refs.Keys) {
         $i = $refs[$id]; $v = $i.VersionOverride
@@ -88,12 +87,23 @@ function Compare-Context($role,$config,$tfm,$ep,$ap,$br,$ar) {
         })
         Delta "$prefix/$k" $values[0] $values[1]
     }
-    $ef = Package-Facts $e; $af = Package-Facts $a
+    $er = Versions $e.Items.PackageReference; $arRefs = Versions $a.Items.PackageReference
+    $ef = Package-Facts $e $er; $af = Package-Facts $a $arRefs
     foreach ($k in @($ef.Keys | Sort-Object)) {
         if ($k.StartsWith('central/') -and $ef.ContainsKey('ref/'+$k.Substring('central/'.Length))) { continue }
         $value = if ($af.ContainsKey($k)) { $af[$k] }
         Delta "$prefix/package/$k" $ef[$k] $value
     }
+    foreach ($id in @($er.Keys | Sort-Object)) {
+        if (([string]$er[$id].PrivateAssets).Trim() -ine 'all') { continue }
+        # A missing reference is already reported by the version comparison.
+        if ($arRefs.ContainsKey($id)) {
+            $privacy = ([string]$arRefs[$id].PrivateAssets).Trim().ToLowerInvariant()
+            Delta "$prefix/package/private-assets/$id" 'all' $privacy
+        }
+    }
+    $legacy = 'PodNet.NuGet.Core'
+    if ($arRefs.ContainsKey($legacy)) { Delta "$prefix/package/legacy/$legacy" $null 'present' }
 }
 function Get-WorkflowCalls($root) {
     $json = Invoke-Child $Python $temp @('-I','-B',(Join-Path $PSScriptRoot workflow.py),$root)
