@@ -2,6 +2,7 @@
 	
 	<PropertyGroup>
 		<UseArtifactsOutput>true</UseArtifactsOutput>
+		<PodNetToolTargetFramework>net11.0</PodNetToolTargetFramework>
 	</PropertyGroup>
 	
 </Project>
