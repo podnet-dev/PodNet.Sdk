@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json.schemastore.org/template",
+  "identity": "PodNet.Templates.GitHubNuGetRepo",
+  "name": "podNET NuGet package GitHub repo",
+  "shortName": "pod-nuget-repo",
+  "author": "podNET Hungary",
+  "classifications": [],
+  "sourceName": "ProjectTemplate",
+  "preferNameDirectory": false,
+  "tags": {
+    "language": "C#",
+    "type": "solution"
+  },
+  "symbols": {
+    "sdkVersion": {
+      "type": "parameter",
+      "datatype": "text",
+      "replaces": "$GlobalJsonSdkVersion$",
+      "description": "The value of the SDK to be used in global.json. Take care to define a specific version when using preview so that the .NET install script can pick up the correct version.",
+      "defaultValue": "11.0.100"
+    },
+    "targetFramework": {
+      "type": "parameter",
+      "datatype": "text",
+      "replaces": "$PodNetTargetFramework$",
+      "description": "The target framework to use (eg. 'netstandard2.0', 'net9.0').",
+      "defaultValue": "net11.0"
+    },
+    "description": {
+      "type": "parameter",
+      "datatype": "text",
+      "replaces": "$PodNetPackageDescription$",
+      "description": "The Description supplied to the NuGet package and used in README.md.",
+      "isRequired": true
+    },
+    "packageTags": {
+      "type": "parameter",
+      "datatype": "text",
+      "replaces": "$PodNetPackageTags$",
+      "description": "The PackageTags supplied to the NuGet package.",
+      "isRequired": true
+    },
+    "descriptionXml": {
+      "type": "derived",
+      "valueSource": "description",
+      "valueTransform": "xmlEncode",
+      "replaces": "$PodNetPackageDescriptionXml$"
+    },
+    "packageTagsXml": {
+      "type": "derived",
+      "valueSource": "packageTags",
+      "valueTransform": "xmlEncode",
+      "replaces": "$PodNetPackageTagsXml$"
+    },
+    "copyrightYear": {
+      "type": "generated",
+      "generator": "now",
+      "replaces": "$CopyrightYear$",
+      "parameters": {
+        "format": "yyyy"
+      }
+    },
+    "empty": {
+      "type": "generated",
+      "generator": "constant",
+      "parameters": { "value": "" },
+      "fileRename": ".tmpl"
+    }
+  }
+}
