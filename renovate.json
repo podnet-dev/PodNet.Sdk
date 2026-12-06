@@ -3,7 +3,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "managerFilePatterns": ["/^sdk/PodNet\\.Sdk/Sdk/Sdk\\.targets$/"],
+      "managerFilePatterns": ["/^src/PodNet\\.Sdk/Sdk/Sdk\\.targets$/"],
       "matchStrings": ["<_PodNetReproducibleBuildsVersion>(?<currentValue>[^<]+)</_PodNetReproducibleBuildsVersion>"],
       "depNameTemplate": "DotNet.ReproducibleBuilds",
       "datasourceTemplate": "nuget"

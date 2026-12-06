@@ -9,10 +9,15 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with: { global-json-file: global.json }
-      - run: |
-          feed="$RUNNER_TEMP/podnet-candidates"
-          mkdir "$feed"
+      - shell: bash
+        run: |
+          export PODNET_ARTIFACT_OUTPUT="$(mktemp -d "$RUNNER_TEMP/podnet-candidates.XXXXXX")"
           dotnet run --file tools/Release.cs -- self-test
-          dotnet run --file tests/Gate2.cs -- --output-feed "$feed"
-          dotnet run --file templates/tests/Acceptance.cs -- --sdk-feed "$feed" --output-feed "$feed"
-          dotnet run --file templates/tools/drift/Probe.cs -- --template-package "$feed"/PodNet.Templates.*.nupkg --sdk-feed "$feed"
+          dotnet test --project tests/PodNet.IntegrationTests/PodNet.IntegrationTests.csproj
+          templates=("$PODNET_ARTIFACT_OUTPUT"/PodNet.Templates.*.nupkg)
+          if [[ ${#templates[@]} -ne 1 || ! -f "${templates[0]}" ]]; then
+            echo 'Expected exactly one staged PodNet.Templates package.' >&2
+            exit 1
+          fi
+          PODNET_DRIFT_TEMPLATE_PACKAGE="${templates[0]}" PODNET_DRIFT_SDK_FEED="$PODNET_ARTIFACT_OUTPUT" \
+            dotnet test --project tests/PodNet.Templates.Drift.Tests/PodNet.Templates.Drift.Tests.csproj

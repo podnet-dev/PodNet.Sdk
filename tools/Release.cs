@@ -1,51 +1,37 @@
+#:property TargetFramework=net11.0
 #:property PublishAot=false
 #:property PublishTrimmed=false
+#:package NuGet.Versioning@8.0.0
 // From the repository root: dotnet run --file tools/Release.cs -- <command> ...
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using NuGet.Versioning;
 
 return await Release.MainAsync(args);
 
 static class Release
 {
     const string Sdk = "PodNet.Sdk", Templates = "PodNet.Templates";
-    const string TemplateProject = "templates/src/Templates/PodNet.Templates.csproj";
+    const string TemplateDirectory = "src/PodNet.Templates/";
+    const string TemplateProject = TemplateDirectory + "PodNet.Templates.csproj";
     const string TemplateRoot = "content/GitHub-NuGet-Repo/PodNet.ProjectTemplate/global.json";
-    const string SourcePin = "templates/src/Templates/" + TemplateRoot;
+    const string SourcePin = TemplateDirectory + TemplateRoot;
+    const string LegacyTemplateDirectory = "templates/src/Templates/";
+    const string LegacyTemplateProject = LegacyTemplateDirectory + "PodNet.Templates.csproj";
+    const string LegacySourcePin = LegacyTemplateDirectory + TemplateRoot;
     const string PackedPin = "content/" + TemplateRoot;
     const string PublicFeed = "https://api.nuget.org/v3/index.json";
     const string Manifest = "manifest.json";
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30), MaxResponseContentBufferSize = 64 * 1024 * 1024 };
-    static readonly Regex Syntax = new(@"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?\z", RegexOptions.CultureInvariant);
-
-    record SemVer(string Text, int Major, int Minor, int Patch, string[] Pre) : IComparable<SemVer>
+    record Plan(string Tag, NuGetVersion Version, NuGetVersion Pin, string Commit, bool ShipsSdk)
     {
-        public int CompareTo(SemVer? other)
-        {
-            if (other is null) return 1;
-            var core = (Major, Minor, Patch).CompareTo((other.Major, other.Minor, other.Patch));
-            if (core != 0) return core;
-            if (Pre.Length == 0 || other.Pre.Length == 0) return other.Pre.Length.CompareTo(Pre.Length);
-            for (var i = 0; i < Math.Min(Pre.Length, other.Pre.Length); i++)
-            {
-                var (a, b) = (Pre[i], other.Pre[i]);
-                var (an, bn) = (Numeric(a), Numeric(b));
-                var result = an && bn && a.Length != b.Length ? a.Length.CompareTo(b.Length)
-                    : an != bn ? (an ? -1 : 1) : string.CompareOrdinal(a, b);
-                if (result != 0) return result;
-            }
-            return Pre.Length.CompareTo(other.Pre.Length);
-        }
-    }
-
-    record Plan(string Tag, SemVer Version, SemVer Pin, string Commit, bool ShipsSdk)
-    {
+        public string VersionText => Version.ToNormalizedString();
+        public string PinText => Pin.ToNormalizedString();
         public string Target => ShipsSdk ? "PodNet.Sdk.Release.slnx" : TemplateProject;
         public string[] Ids => ShipsSdk ? [Sdk, Templates] : [Templates];
     }
@@ -61,7 +47,7 @@ static class Release
             if (args is not ["plan", _] && args is not ["verify" or "publish", _, _])
                 throw new InvalidOperationException("Usage: plan <tag> | verify <tag> <stage> | publish <tag> <original-stage> | self-test");
             var plan = FromGit(args[1]);
-            var outputs = $"version={plan.Version.Text}\nsdk_pin={plan.Pin.Text}\npack_target={plan.Target}\nships_sdk={plan.ShipsSdk.ToString().ToLowerInvariant()}\ncommit={plan.Commit}\n";
+            var outputs = $"version={plan.VersionText}\nsdk_pin={plan.PinText}\npack_target={plan.Target}\nships_sdk={plan.ShipsSdk.ToString().ToLowerInvariant()}\ncommit={plan.Commit}\n";
             Console.Write(outputs);
             if (args[0] == "plan")
             {
@@ -119,8 +105,6 @@ static class Release
         }
     }
 
-    static bool Numeric(string value) => value.All(char.IsAsciiDigit);
-
     static void CreateRelease(Plan plan, Asset[] assets, string stage)
     {
         var repo = Environment.GetEnvironmentVariable("GITHUB_REPOSITORY");
@@ -133,8 +117,8 @@ static class Release
         if (release.ValueKind == JsonValueKind.Undefined)
         {
             List<string> create = ["release", "create", plan.Tag, "--repo", repo!, "--verify-tag", "--draft", "--title", plan.Tag,
-                "--notes", string.Join("\n", plan.Ids.Select(id => $"- {id} {plan.Version.Text}"))];
-            if (plan.Version.Pre.Length > 0) create.Add("--prerelease");
+                "--notes", string.Join("\n", plan.Ids.Select(id => $"- {id} {plan.VersionText}"))];
+            if (plan.Version.IsPrerelease) create.Add("--prerelease");
             CheckedRun("gh", [..create]);
         }
         else Require(release.GetProperty("isDraft").GetBoolean(), "GitHub release already exists and is public; no assets were changed.");
@@ -143,20 +127,14 @@ static class Release
         CheckedRun("gh", ["release", "edit", plan.Tag, "--repo", repo!, "--draft=false"]);
     }
 
-    static SemVer? Parse(string text)
-    {
-        var match = Syntax.Match(text);
-        if (!match.Success || !int.TryParse(match.Groups[1].Value, out var major)
-            || !int.TryParse(match.Groups[2].Value, out var minor) || !int.TryParse(match.Groups[3].Value, out var patch)
-            || (major, minor, patch) == (0, 0, 0)) return null;
-        var pre = match.Groups[4].Success ? match.Groups[4].Value.Split('.') : [];
-        return pre.Any(p => p.Length > 1 && p[0] == '0' && Numeric(p)) ? null : new(text, major, minor, patch, pre);
-    }
+    static NuGetVersion? Parse(string text) => NuGetVersion.TryParseStrict(text, out var version)
+        && !version.HasMetadata && (version.Major, version.Minor, version.Patch) != (0, 0, 0)
+        && version.ToNormalizedString() == text ? version : null;
 
-    static SemVer TagVersion(string tag) => (tag.StartsWith('v') ? Parse(tag[1..]) : null)
+    static NuGetVersion TagVersion(string tag) => (tag.StartsWith('v') ? Parse(tag[1..]) : null)
         ?? throw new InvalidOperationException("Use a canonical vMAJOR.MINOR.PATCH[-prerelease] tag (no build metadata), compatible with pod-nugetizer.");
 
-    static SemVer ReadPin(Stream json)
+    static NuGetVersion ReadPin(Stream json)
     {
         using var doc = JsonDocument.Parse(json);
         var sdk = doc.RootElement.EnumerateObject().Single(p => p.NameEquals("msbuild-sdks"));
@@ -165,20 +143,20 @@ static class Release
         return Parse(pin.Value.GetString() ?? "") ?? throw new InvalidOperationException($"Invalid {Sdk} pin in template global.json.");
     }
 
-    static Plan MakePlan(string tag, SemVer pin, string commit, IEnumerable<Plan> otherTags)
+    static Plan MakePlan(string tag, NuGetVersion pin, string commit, IEnumerable<Plan> otherTags)
     {
         var version = TagVersion(tag);
         var comparison = pin.CompareTo(version);
-        Require(comparison <= 0, $"Template pins {pin.Text}, newer than release {version.Text}.");
-        var shipsSdk = pin.Text == version.Text;
-        Require(!pin.Text.Equals(version.Text, StringComparison.OrdinalIgnoreCase) || shipsSdk,
+        Require(comparison <= 0, $"Template pins {pin.ToNormalizedString()}, newer than release {version.ToNormalizedString()}.");
+        var shipsSdk = pin.ToNormalizedString() == version.ToNormalizedString();
+        Require(comparison != 0 || shipsSdk,
             "The tag and SDK pin use different casing for the same NuGet version.");
         foreach (var other in otherTags)
         {
             // Every selective tag ships Templates; equal-pin tags also occupy the SDK version.
-            Require(version.CompareTo(other.Version) > 0 && !version.Text.Equals(other.Version.Text, StringComparison.OrdinalIgnoreCase),
+            Require(version.CompareTo(other.Version) > 0,
                 $"{tag} must advance beyond selective release tag {other.Tag}.");
-            Require(pin.CompareTo(other.Pin) >= 0, $"Template SDK pin would move backwards from {other.Pin.Text}.");
+            Require(pin.CompareTo(other.Pin) >= 0, $"Template SDK pin would move backwards from {other.PinText}.");
         }
         return new(tag, version, pin, commit, shipsSdk);
     }
@@ -199,15 +177,25 @@ static class Release
         {
             if (other == tag || Parse(other[1..]) is null) continue;
             // Pre-monorepo tags only shipped the legacy package; they don't occupy these package IDs.
-            if (Git("ls-tree", "--name-only", $"refs/tags/{other}^{{tree}}", "templates").Length == 0) continue;
-            existing.Add(MakePlan(other, GitPin(other), "", []));
+            var pinPath = FindPinPath(other);
+            if (pinPath is not null) existing.Add(MakePlan(other, GitPin(other, pinPath), "", []));
         }
-        return MakePlan(tag, GitPin(tag), commit, existing);
+        return MakePlan(tag, GitPin(tag, FindPinPath(tag) ?? throw new InvalidOperationException($"No template SDK pin at {tag}.")), commit, existing);
     }
 
-    static SemVer GitPin(string tag)
+    static string? FindPinPath(string tag)
     {
-        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Git("show", $"refs/tags/{tag}:{SourcePin}")));
+        var paths = Git("ls-tree", "-r", "--name-only", $"refs/tags/{tag}^{{tree}}", "--",
+            TemplateProject, SourcePin, LegacyTemplateProject, LegacySourcePin).Split('\n');
+        // Recognize a selective release even if its pin is missing; GitPin must then fail, not skip it.
+        if (paths.Contains(TemplateProject) || paths.Contains(SourcePin)) return SourcePin;
+        if (paths.Contains(LegacyTemplateProject) || paths.Contains(LegacySourcePin)) return LegacySourcePin;
+        return null;
+    }
+
+    static NuGetVersion GitPin(string tag, string path)
+    {
+        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Git("show", $"refs/tags/{tag}:{path}")));
         return ReadPin(json);
     }
 
@@ -221,7 +209,7 @@ static class Release
         Require(packages.Order().SequenceEqual(assets.Select(a => a.File).Order()), "Staged package files do not match the inventory.");
         foreach (var asset in assets)
         {
-            Require(asset.Version == plan.Version.Text && asset.File == $"{asset.Id}.{asset.Version}.nupkg", "Staged filename or version differs from the plan.");
+            Require(asset.Version == plan.VersionText && asset.File == $"{asset.Id}.{asset.Version}.nupkg", "Staged filename or version differs from the plan.");
             using var stream = File.OpenRead(CheckedPath(stage, asset));
             VerifyPackage(plan, asset, stream);
         }
@@ -250,7 +238,7 @@ static class Release
         Require(root.Name == ns + "package", "Invalid nuspec root.");
         var metadata = root.Elements(ns + "metadata").Single();
         Require(metadata.Elements(ns + "id").Single().Value == asset.Id
-            && metadata.Elements(ns + "version").Single().Value == plan.Version.Text
+            && metadata.Elements(ns + "version").Single().Value == plan.VersionText
             && (string?)metadata.Elements(ns + "repository").Single().Attribute("commit") == plan.Commit,
             $"Nuspec ID, version or repository commit mismatch in {asset.File}.");
         if (asset.Id == Templates)
@@ -258,7 +246,7 @@ static class Release
             var entry = zip.Entries.Single(e => e.FullName.Equals(PackedPin, StringComparison.OrdinalIgnoreCase));
             Require(entry.FullName == PackedPin, "Unexpected casing of packed template global.json.");
             using var pin = OpenMetadata(entry);
-            Require(ReadPin(pin).Text == plan.Pin.Text, "Packed template SDK pin differs from the tagged source.");
+            Require(ReadPin(pin).ToNormalizedString() == plan.PinText, "Packed template SDK pin differs from the tagged source.");
         }
         else
         {
@@ -341,10 +329,11 @@ static class Release
         }
     }
 
-    static async Task ResolvePublicSdk(SemVer pin, string? expected)
+    static async Task ResolvePublicSdk(NuGetVersion pin, string? expected)
     {
-        var published = await Download(Sdk, pin.Text)
-            ?? throw new InvalidOperationException($"Pinned {Sdk}/{pin.Text} is not available on NuGet.org.");
+        var pinText = pin.ToNormalizedString();
+        var published = await Download(Sdk, pinText)
+            ?? throw new InvalidOperationException($"Pinned {Sdk}/{pinText} is not available on NuGet.org.");
         if (expected is not null)
         {
             using var local = File.OpenRead(expected);
@@ -366,7 +355,7 @@ static class Release
             File.WriteAllText(Path.Combine(scratch.FullName, "global.json"), JsonSerializer.Serialize(new Dictionary<string, object>
             {
                 ["sdk"] = new { version = cli, rollForward = "disable" },
-                ["msbuild-sdks"] = new Dictionary<string, string> { [Sdk] = pin.Text },
+                ["msbuild-sdks"] = new Dictionary<string, string> { [Sdk] = pinText },
             }));
             File.WriteAllText(Path.Combine(scratch.FullName, "Probe.proj"), $"""
                 <Project>
@@ -383,14 +372,14 @@ static class Release
                 ["MSBuildEnableWorkloadResolver"] = "false",
             });
             var id = Sdk.ToLowerInvariant();
-            var version = pin.Text.ToLowerInvariant();
+            var version = pinText.ToLowerInvariant();
             var home = Path.Combine(cache, id, version);
             var installed = File.ReadAllBytes(Path.Combine(home, $"{id}.{version}.nupkg"));
             Require(installed.AsSpan().SequenceEqual(published), "Freshly resolved SDK did not match the public nupkg.");
             var imports = File.ReadAllLines(Path.Combine(scratch.FullName, "expanded.xml")).Select(line => line.Trim());
             Require(new[] { "Sdk.props", "Sdk.targets" }.All(name => imports.Contains(Path.Combine(home, "Sdk", name), StringComparer.Ordinal)),
                 "MSBuild did not import the exact SDK from the fresh package cache.");
-            Console.WriteLine($"Fresh MSBuild resolution verified for public {Sdk}/{pin.Text}.");
+            Console.WriteLine($"Fresh MSBuild resolution verified for public {Sdk}/{pinText}.");
         }
         finally { scratch.Delete(recursive: true); }
     }
@@ -435,28 +424,30 @@ static class Release
         Reject(() => MakePlan("v0.1.0-preview.1", pin, "", []), "newer than release");
         Reject(() => MakePlan(equal.Tag, pin, "", [older]), "must advance");
         Reject(() => MakePlan("v0.1.1", TagVersion("v0.1.0-preview.1"), "", [equal]), "pin would move backwards");
-        Reject(() => TagVersion("v0.1.0-preview.02"), "canonical");
-        Reject(() => TagVersion("v0.1.0+build"), "canonical");
+        foreach (var invalid in new[] { "v0.1.0-preview.02", "v0.1.0+build", "v0.1", "v0.1.0.0", "v00.1.0", "v0.0.0-preview.1", "V0.1.0", "v0.1.0 " })
+            Reject(() => TagVersion(invalid), "canonical");
+        Reject(() => MakePlan("v0.1.0-PREVIEW.2", pin, "", []), "different casing");
+        Reject(() => MakePlan("v0.1.0-PREVIEW.2", TagVersion("v0.1.0-PREVIEW.2"), "", [equal]), "must advance");
 
-        var assets = equal.Ids.Select(id => new Asset(id + ".nupkg", id, equal.Version.Text, "hash")).ToArray();
-        using var template = Fixture(pin.Text, equal.Commit);
+        var assets = equal.Ids.Select(id => new Asset(id + ".nupkg", id, equal.VersionText, "hash")).ToArray();
+        using var template = Fixture(equal.PinText, equal.Commit);
         VerifyPackage(equal, assets[1], template);
         Reject(() => { using var wrong = Fixture("0.1.0-preview.1", equal.Commit); VerifyPackage(equal, assets[1], wrong); }, "Packed template SDK pin");
-        Reject(() => { using var wrong = Fixture(pin.Text, "wrong"); VerifyPackage(equal, assets[1], wrong); }, "repository commit mismatch");
-        using var signed = Fixture(pin.Text, equal.Commit, signed: true);
-        using var different = Fixture(pin.Text, "wrong", signed: true);
+        Reject(() => { using var wrong = Fixture(equal.PinText, "wrong"); VerifyPackage(equal, assets[1], wrong); }, "repository commit mismatch");
+        using var signed = Fixture(equal.PinText, equal.Commit, signed: true);
+        using var different = Fixture(equal.PinText, "wrong", signed: true);
         Require(SamePayload(template, signed) && !SamePayload(template, different), "Published payload comparison failed.");
 
         var scratch = Directory.CreateTempSubdirectory("podnet-release-self-test-");
         try
         {
             var templatesOnly = MakePlan(equal.Tag, TagVersion("v0.1.0-preview.1"), equal.Commit, []);
-            using var content = Fixture(templatesOnly.Pin.Text, templatesOnly.Commit);
+            using var content = Fixture(templatesOnly.PinText, templatesOnly.Commit);
             var bytes = content.ToArray();
-            var file = $"{Templates}.{equal.Version.Text}.nupkg";
+            var file = $"{Templates}.{equal.VersionText}.nupkg";
             var path = Path.Combine(scratch.FullName, file);
             File.WriteAllBytes(path, bytes);
-            var original = new Asset(file, Templates, equal.Version.Text, Convert.ToHexString(SHA256.HashData(bytes)));
+            var original = new Asset(file, Templates, equal.VersionText, Convert.ToHexString(SHA256.HashData(bytes)));
             File.WriteAllText(Path.Combine(scratch.FullName, Manifest), JsonSerializer.Serialize(new[] { original }));
             Require(VerifyStage(templatesOnly, scratch.FullName).Single() == original, "Staged archive failed verification.");
             File.WriteAllBytes(path, [.. bytes, 0]);
@@ -497,7 +488,7 @@ static class Release
         Require(packages.Count == 2 && calls.SequenceEqual([Sdk, "resolve SDK", Templates, "resume", Sdk, "resolve SDK", Templates]), "Resume order failed.");
         calls.Clear();
         packages.Remove(Templates);
-        var olderTemplate = new Asset($"{Templates}.{older.Version.Text}.nupkg", Templates, older.Version.Text, "older-hash");
+        var olderTemplate = new Asset($"{Templates}.{older.VersionText}.nupkg", Templates, older.VersionText, "older-hash");
         await Deliver(older, [olderTemplate], FakeEnsure, FakeResolve);
         Require(calls.SequenceEqual(["public only", Templates]), "Templates-only order failed.");
         Console.WriteLine("Dry run passed: equal, older, newer, forward-only, packed metadata, and partial failure/resume (no network or credentials).");

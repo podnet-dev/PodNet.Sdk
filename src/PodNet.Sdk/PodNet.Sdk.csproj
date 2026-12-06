@@ -17,6 +17,6 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="Sdk/Sdk.props;Sdk/Sdk.targets" Pack="true" PackagePath="Sdk/" />
-    <None Include="../../src/PodNet.NuGet.Core/build/icon.png;../../src/PodNet.NuGet.Core/build/SPONSORS.md" Pack="true" PackagePath="Sdk/" />
+    <None Include="../PodNet.NuGet.Core/build/icon.png;../PodNet.NuGet.Core/build/SPONSORS.md" Pack="true" PackagePath="Sdk/" />
   </ItemGroup>
 </Project>

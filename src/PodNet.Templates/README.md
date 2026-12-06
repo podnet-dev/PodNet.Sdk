@@ -18,14 +18,10 @@ The SDK is not yet published. Configure a NuGet source containing the candidate 
 
 ## Validate this repository
 
-For existing repositories, see [semantic drift detection](docs/drift.md). It compares template-owned settings against a freshly instantiated baseline, without modifying the repository.
+For existing repositories, see [semantic drift detection](../../docs/drift.md). It compares template-owned settings against a freshly instantiated baseline, without modifying the repository.
 
-From the `PodNet.Sdk` repository root, use the SDK selected by `global.json` and run these commands in order. Replace the placeholders with actual paths.
+From the `PodNet.Sdk` repository root, follow the [integration test guide](../../tests/PodNet.IntegrationTests/README.md) to run MSTest acceptance and reuse the staged packages for [drift tests](../../docs/drift.md#ci-tests).
 
-1. `dotnet run --file tests/Gate2.cs -- --output-feed <existing-sdk-feed>`
-2. `dotnet run --file templates/tests/Acceptance.cs -- --sdk-feed <existing-sdk-feed> --output-feed <template-feed>`
-3. `dotnet run --file templates/tools/drift/Probe.cs -- --template-package <path-to-validated-template.nupkg> --sdk-feed <existing-sdk-feed>`
+Acceptance packs from an isolated copy without depending on the unpublished SDK, installs the exact package in a temporary template hive, and builds, tests and packs two generated repositories. It verifies the private, exact tooling reference in the restore graphs and the library PDB in the `.snupkg`. Neither the tooling nor the SDK may appear as a nuspec dependency. NuGet.org is required for dependencies.
 
-Acceptance packs from an isolated copy without depending on the unpublished SDK, installs the exact package in a temporary template hive, and builds, tests and packs two generated repositories. It verifies the private, exact tooling reference in the restore graphs and the library PDB in the `.snupkg`. Neither the tooling nor the SDK may appear as a nuspec dependency. Probe requires the exact `.nupkg` written to the template feed, not the directory itself. NuGet.org is required for dependencies.
-
-Pull-request CI validates candidates built from the checkout. The root [release workflow](../README.md#release-staging) owns tag routing and publishing for both packages.
+Pull-request CI validates candidates built from the checkout. The root [release workflow](../../README.md#release-staging) owns tag routing and publishing for both packages.

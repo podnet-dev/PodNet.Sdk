@@ -21,15 +21,20 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         if: github.run_attempt != 1
         with: { name: 'nuget-${{ github.run_id }}-1', path: '${{ runner.temp }}/nuget-original' }
-      - env:
+      - shell: bash
+        env:
           STAGED: ${{ steps.pack.outputs.directory || format('{0}/nuget-original', runner.temp) }}
           SDK_PIN: ${{ steps.plan.outputs.sdk_pin }}
           SHIPS_SDK: ${{ steps.plan.outputs.ships_sdk }}
         run: |
           dotnet run --file tools/Release.cs -- verify "$GITHUB_REF_NAME" "$STAGED"
-          args=(--package "$STAGED/PodNet.Templates.${GITHUB_REF_NAME#v}.nupkg" --sdk-version "$SDK_PIN")
-          if [[ "$SHIPS_SDK" == true ]]; then args+=(--sdk-feed "$STAGED"); fi
-          dotnet run --file templates/tests/Acceptance.cs -- "${args[@]}"
+          export PODNET_TEMPLATE_PACKAGE="$STAGED/PodNet.Templates.${GITHUB_REF_NAME#v}.nupkg"
+          export PODNET_SDK_VERSION="$SDK_PIN"
+          unset PODNET_SDK_FEED
+          if [[ "$SHIPS_SDK" == true ]]; then
+            export PODNET_SDK_FEED="$STAGED"
+          fi
+          dotnet test --project tests/PodNet.IntegrationTests/PodNet.IntegrationTests.csproj --filter 'TestCategory=TemplateAcceptance'
   publish:
     if: vars.PODNET_ENABLE_PUBLISH == 'true'
     needs: stage

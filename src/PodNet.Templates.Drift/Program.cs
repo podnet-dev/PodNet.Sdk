@@ -1,11 +1,3 @@
-#!/usr/bin/env dotnet
-#:property PublishAot=false
-#:property PublishTrimmed=false
-#:package YamlDotNet@16.3.0
-#:include Workspace.cs
-#:include Facts.cs
-#:include Workflow.cs
-
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -25,7 +17,7 @@ static void Detect(Options options, DriftResult result)
 {
     var repo = Path.GetFullPath(options.Require("--repo-path"));
     var sdkVersion = options["--sdk-version"];
-    using var workspace = new Workspace("podnet-drift-", sdkVersion, repo);
+    using var workspace = new Workspace("podnet-templates-drift-", sdkVersion, repo);
     var (package, hash) = workspace.SnapshotPackage(options.Require("--template-package"));
     result.TemplateSha256 = hash;
     var symbols = Workspace.ReadManifest(package);

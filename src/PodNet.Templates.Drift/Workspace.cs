@@ -24,7 +24,7 @@ sealed class Options
 
 static class Files
 {
-    static readonly HashSet<string> Excluded = new([".git", ".vs", "artifacts", "bin", "obj", "TestResults", "node_modules"], StringComparer.OrdinalIgnoreCase);
+    static readonly HashSet<string> Excluded = new([".git", ".nuget", ".vs", "artifacts", "bin", "obj", "TestResults", "node_modules"], StringComparer.OrdinalIgnoreCase);
     public static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     public static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
     public static bool Inside(string root, string path) => Relative(root, path) is var rel && rel != ".." && !rel.StartsWith("../", StringComparison.Ordinal) && !Path.IsPathRooted(rel);
