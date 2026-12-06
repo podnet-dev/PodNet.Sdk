@@ -1,9 +1,38 @@
-﻿# PodNet.NuGet.Core [![Nuget](https://img.shields.io/nuget/v/PodNet.NuGet.Core)](https://www.nuget.org/packages/PodNet.NuGet.Core/)
+﻿# PodNet.Sdk
 
-A project containing the shared source, configuration and resources for development of PodNet NuGet packages.
+Shared MSBuild conventions for developing PodNet NuGet packages. This repository also retains the legacy [`PodNet.NuGet.Core`](https://www.nuget.org/packages/PodNet.NuGet.Core/) package; its package ID is unchanged.
 
 Intended to be only used internally with `PodNet` packages. Source is available for reference only.
 
+## PodNet.Sdk preview
+
+`PodNet.Sdk` is a separate, additive MSBuild SDK package. It is not in the legacy solution or its tag-driven release path, and building it uses `Microsoft.NET.Sdk`, not itself. Existing `PodNet.NuGet.Core` consumers and packages are unchanged. The SDK is not yet published; do not add it as a `PackageReference` or combine its conventions with the legacy package during migration.
+
+### Bootstrap and consume
+
+1. Build the candidate with `dotnet pack sdk/PodNet.Sdk/PodNet.Sdk.csproj -c Release -o <local-feed>`. Configure the consumer's `NuGet.Config` with that local feed and nuget.org **before** opening or evaluating its projects. Map `PodNet.Sdk` to the local feed if other feeds may contain the same version. A new package version or a fresh `NUGET_PACKAGES` cache is necessary when testing changes to a locally built package with the same version.
+2. Pin `"PodNet.Sdk": "0.1.0-preview.2"` under `msbuild-sdks` in the consumer's root `global.json`. Also select a .NET SDK supporting C# 15/net11.0; pin `MSTest.Sdk` separately when used.
+3. In the repository-root `Directory.Build.props`, import `<Import Project="Sdk.props" Sdk="PodNet.Sdk" />` exactly once, before other shared settings. Set `<PodNetCopyrightYear>2026</PodNetCopyrightYear>` there and maintain it annually. In the root `Directory.Build.targets`, import `<Import Project="Sdk.targets" Sdk="PodNet.Sdk" />` exactly once. Do not replace `Microsoft.NET.Sdk` or `MSTest.Sdk` as the project SDK.
+4. Opt each distributable project in with `<IsPackable>true</IsPackable>`; set its `Description` and `PackageTags`. Projects without that opt-in, including tests, are not packable. Put the package `README.md` at the root containing `Directory.Build.props`, or set `PodNetRepositoryRoot` explicitly if that file is not the repository root.
+
+The early props default C# 15.0, nullable and implicit usings, artifacts output, portable PDBs, and non-packability. The late targets add packable-project defaults for MIT, symbols/source, documentation, author/company, `podnet-dev` repository URLs, and shared icon/sponsors/readme. Set explicit metadata and `RepositoryUrl` for repositories whose name differs from the project. `PodNetIncludeDefaultIcon`, `PodNetIncludeDefaultSponsorsFile`, and `PodNetIncludeDefaultReadmePath` can be set to `false` before the targets import when supplying custom assets. Explicit `Copyright` wins; otherwise it is derived solely from `PodNetCopyrightYear`, never from the clock.
+
+Release packing validates that the consumer-owned `PodNetCopyrightYear` equals the current UTC year before generating a nuspec/package, even when `Copyright` is overridden. This check does not run for ordinary build or test. Packable projects must also provide `Description` and `PackageTags`.
+
+### Reproducible builds
+
+The SDK adds an exact, private `DotNet.ReproducibleBuilds` reference to consuming projects, including non-packable projects. Restore it from nuget.org (or an approved mirror). After restore, the package detects CI (including `CI=true`, `GITHUB_ACTIONS=true`, and `TF_BUILD=true`) and enables `ContinuousIntegrationBuild` there. Local builds retain local source paths by default. Set `ContinuousIntegrationBuild` explicitly in the project or via `-p:ContinuousIntegrationBuild=false` to override detection; the package's early props can override a value in `Directory.Build.props`. Portable PDBs remain the default for `.snupkg` packaging.
+
+- With native Central Package Management (CPM), the SDK supplies its pin only if the consumer has no `PackageVersion` for `DotNet.ReproducibleBuilds`. A `PackageVersion` in `Directory.Packages.props` takes precedence, even when `VersionOverride` is disabled.
+- An explicit `PackageReference` declared before the SDK targets import replaces the SDK reference. Set `PrivateAssets="all"` on it and supply its `Version` (non-CPM) or a matching `PackageVersion` in `Directory.Packages.props` (CPM).
+- Set `PodNetUseReproducibleBuilds` to `false` before the targets import to disable only the SDK-provided reference.
+
+The SDK's default version is maintained in `Sdk.targets` and tracked by `renovate.json`.
+
+### Gate
+
+Run `pwsh ./tests/Gate2.ps1` with .NET SDK 11 and network access to nuget.org. It packs the candidate, resolves it in an isolated temporary feed and cache, exercises fresh restores with and without CPM, checks local and CI settings and overrides, builds/tests an MSTest.Sdk 4.5.3 consumer with MTP, checks pack contents and invalid-year failures, and verifies the legacy package. The optional `-OutputFeed <existing-directory>` copies the exact validated nupkg after success and refuses to overwrite an existing file. The test cleans its temporary files; no credentials or publishing are involved.
+
 ## Sponsorship
 
-If you're using our work or like what you see, consider supporting us. Every bit counts. 🙏 [See here for more info.](https://github.com/podNET-Hungary/PodNet.NuGet.Core/blob/main/src/PodNet.NuGet.Core/build/SPONSORS.md)
+If you're using our work or like what you see, consider supporting us. Every bit counts. 🙏 [See here for more info.](src/PodNet.NuGet.Core/build/SPONSORS.md)

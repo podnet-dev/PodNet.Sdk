@@ -1,0 +1,12 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^sdk/PodNet\\.Sdk/Sdk/Sdk\\.targets$/"],
+      "matchStrings": ["<_PodNetReproducibleBuildsVersion>(?<currentValue>[^<]+)</_PodNetReproducibleBuildsVersion>"],
+      "depNameTemplate": "DotNet.ReproducibleBuilds",
+      "datasourceTemplate": "nuget"
+    }
+  ]
+}
