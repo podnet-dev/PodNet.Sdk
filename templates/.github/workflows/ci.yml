@@ -10,7 +10,7 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: podnet-dev/PodNet.NuGet.Core
+          repository: podnet-dev/PodNet.Sdk
           ref: afc89f91a7fc31c51a14cbbbfe5663a55a6e2144
           path: .sdk-source
           persist-credentials: false
