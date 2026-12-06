@@ -31,7 +31,15 @@ The SDK's default version is maintained in `Sdk.targets` and tracked by `renovat
 
 ### Gate
 
-Run `pwsh ./tests/Gate2.ps1` with .NET SDK 11 and network access to nuget.org. It packs the candidate, resolves it in an isolated temporary feed and cache, exercises fresh restores with and without CPM, checks local and CI settings and overrides, builds/tests an MSTest.Sdk 4.5.3 consumer with MTP, checks pack contents and invalid-year failures, and verifies the legacy package. The optional `-OutputFeed <existing-directory>` copies the exact validated nupkg after success and refuses to overwrite an existing file. The test cleans its temporary files; no credentials or publishing are involved.
+From the repository root, use the .NET SDK selected by `global.json` and ensure nuget.org is reachable. Run `dotnet run --file tests/Gate2.cs -- --output-feed <existing-directory>`. The gate checks SDK resolution in an isolated feed and cache, restores with and without CPM, local and CI build settings, MSTest.Sdk 4.5.3 with MTP, package contents, invalid-year failures, and the legacy package. Omit `--output-feed` if you don't need the validated `.nupkg`; when supplied, the directory must exist and the gate will not overwrite the package.
+
+CI runs the SDK gate, [template acceptance and drift checks](templates/README.md#validate-this-repository) on the resulting candidates, and the release self-test. None of these checks publishes packages.
+
+### Release staging
+
+The single `cd-nuget.yml` workflow stages and verifies releases. A `vMAJOR.MINOR.PATCH[-prerelease]` tag matching the generated SDK pin ships both packages; a newer tag ships only `PodNet.Templates` against the exact published SDK. A tag older than the pin is rejected. The version must advance beyond earlier releases, including existing `PodNet.Templates` versions on NuGet.org. `PodNet.NuGet.Core` is never staged.
+
+Publishing is off unless the repository variable `PODNET_ENABLE_PUBLISH` is `true`. Before enabling it, confirm the NuGet policy covers both IDs and `cd-nuget.yml`. The workflow publishes the SDK first, verifies fresh NuGet.org resolution, then publishes Templates and creates one GitHub release. To recover a partial publish, rerun the same workflow while its original artifact is retained. It verifies existing public packages against that archive rather than repacking or overwriting packages. If the initial archive is missing, stop and investigate.
 
 ## Sponsorship
 

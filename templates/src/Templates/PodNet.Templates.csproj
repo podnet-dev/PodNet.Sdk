@@ -4,7 +4,7 @@
 		<IsPackable>true</IsPackable>
 		<Authors>podNET Hungary, Gábor Szabó</Authors>
 		<PackageLicenseExpression>MIT</PackageLicenseExpression>
-		<RepositoryUrl>https://github.com/podnet-dev/PodNet.Templates</RepositoryUrl>
+		<RepositoryUrl>https://github.com/podnet-dev/PodNet.Sdk</RepositoryUrl>
 		<PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
 		<PackageReadmeFile>README.md</PackageReadmeFile>
 		

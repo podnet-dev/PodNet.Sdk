@@ -1,2 +1,49 @@
-on: { push: { tags: ["v[0-9]+.[0-9]+.[0-9]+*"] } }
-jobs: { publish: { uses: podNET-Hungary/pod-nugetizer/.github/workflows/default.yml@v1, secrets: inherit }}
+name: NuGet release
+on: { push: { tags: ['v[0-9]*.[0-9]*.[0-9]*'] } }
+permissions: { contents: read }
+concurrency: { group: nuget-release, cancel-in-progress: false }
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with: { global-json-file: global.json }
+      - id: plan
+        run: dotnet run --file tools/Release.cs -- plan "$GITHUB_REF_NAME"
+      - id: pack
+        if: github.run_attempt == 1
+        uses: podnet-dev/pod-nugetizer@88ddaac0d550728cf7eebd58592b8309e4d988fa
+        with:
+          stages: pack archive
+          pack-target: ${{ steps.plan.outputs.pack_target }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        if: github.run_attempt != 1
+        with: { name: 'nuget-${{ github.run_id }}-1', path: '${{ runner.temp }}/nuget-original' }
+      - env:
+          STAGED: ${{ steps.pack.outputs.directory || format('{0}/nuget-original', runner.temp) }}
+          SDK_PIN: ${{ steps.plan.outputs.sdk_pin }}
+          SHIPS_SDK: ${{ steps.plan.outputs.ships_sdk }}
+        run: |
+          dotnet run --file tools/Release.cs -- verify "$GITHUB_REF_NAME" "$STAGED"
+          args=(--package "$STAGED/PodNet.Templates.${GITHUB_REF_NAME#v}.nupkg" --sdk-version "$SDK_PIN")
+          if [[ "$SHIPS_SDK" == true ]]; then args+=(--sdk-feed "$STAGED"); fi
+          dotnet run --file templates/tests/Acceptance.cs -- "${args[@]}"
+  publish:
+    if: vars.PODNET_ENABLE_PUBLISH == 'true'
+    needs: stage
+    runs-on: ubuntu-latest
+    permissions: { contents: write, id-token: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with: { global-json-file: global.json }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with: { name: 'nuget-${{ github.run_id }}-1', path: '${{ runner.temp }}/nuget-original' }
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841
+        with: { user: '${{ secrets.NUGET_USER }}' }
+      - env: { NUGET_API_KEY: '${{ steps.login.outputs.NUGET_API_KEY }}', GH_TOKEN: '${{ github.token }}' }
+        run: dotnet run --file tools/Release.cs -- publish "$GITHUB_REF_NAME" "$RUNNER_TEMP/nuget-original"

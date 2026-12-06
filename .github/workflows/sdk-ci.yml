@@ -1,17 +1,18 @@
-name: SDK gate
-on:
-  push:
-    branches: ['**']
-  pull_request:
-permissions:
-  contents: read
+name: SDK and template gates
+on: { pull_request: {} }
+permissions: { contents: read }
 jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: 11.0.x
-      - run: ./tests/Gate2.ps1
-        shell: pwsh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with: { global-json-file: global.json }
+      - run: |
+          feed="$RUNNER_TEMP/podnet-candidates"
+          mkdir "$feed"
+          dotnet run --file tools/Release.cs -- self-test
+          dotnet run --file tests/Gate2.cs -- --output-feed "$feed"
+          dotnet run --file templates/tests/Acceptance.cs -- --sdk-feed "$feed" --output-feed "$feed"
+          dotnet run --file templates/tools/drift/Probe.cs -- --template-package "$feed"/PodNet.Templates.*.nupkg --sdk-feed "$feed"
