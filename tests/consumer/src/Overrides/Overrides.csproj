@@ -9,5 +9,9 @@
     <RepositoryUrl>https://example.org/custom</RepositoryUrl>
     <IncludeSymbols>false</IncludeSymbols>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <ContinuousIntegrationBuild>false</ContinuousIntegrationBuild>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="dotnet.reproduciblebuilds" Version="[2.0.2]" PrivateAssets="all" />
+  </ItemGroup>
 </Project>

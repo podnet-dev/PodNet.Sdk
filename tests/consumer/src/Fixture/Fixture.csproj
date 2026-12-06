@@ -5,4 +5,7 @@
     <Description>SDK integration fixture.</Description>
     <PackageTags>fixture;test</PackageTags>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Memory" Version="4.6.3" />
+  </ItemGroup>
 </Project>

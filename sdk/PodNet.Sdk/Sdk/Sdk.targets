@@ -1,5 +1,15 @@
 <Project>
   <!-- Evaluated after project properties so explicit consumer values take precedence. -->
+  <PropertyGroup>
+    <_PodNetReproducibleBuildsVersion>2.0.5</_PodNetReproducibleBuildsVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(PodNetUseReproducibleBuilds)' != 'false' And '@(PackageReference->WithMetadataValue('Identity', 'DotNet.ReproducibleBuilds'))' == ''">
+    <PackageVersion Include="DotNet.ReproducibleBuilds" Version="[$(_PodNetReproducibleBuildsVersion)]"
+                    Condition="'$(ManagePackageVersionsCentrally)' == 'true' And '@(PackageVersion->WithMetadataValue('Identity', 'DotNet.ReproducibleBuilds'))' == ''" />
+    <PackageReference Include="DotNet.ReproducibleBuilds" PrivateAssets="all">
+      <Version Condition="'$(ManagePackageVersionsCentrally)' != 'true'">[$(_PodNetReproducibleBuildsVersion)]</Version>
+    </PackageReference>
+  </ItemGroup>
   <PropertyGroup Condition="'$(IsPackable)' == 'true'">
     <PodNetIncludeDefaultIcon Condition="'$(PodNetIncludeDefaultIcon)' == ''">true</PodNetIncludeDefaultIcon>
     <PodNetIncludeDefaultReadmePath Condition="'$(PodNetIncludeDefaultReadmePath)' == ''">true</PodNetIncludeDefaultReadmePath>
