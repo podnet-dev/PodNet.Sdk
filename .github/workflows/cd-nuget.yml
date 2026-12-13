@@ -1,2 +1,28 @@
-on: { push: { tags: ["v[0-9]+.[0-9]+.[0-9]+*"] } }
-jobs: { publish: { uses: podNET-Hungary/pod-nugetizer/.github/workflows/default.yml@v1, secrets: inherit }}
+name: NuGet release
+on: { push: { tags: ['v[0-9]*.[0-9]*.[0-9]*'] } }
+permissions: { contents: write, id-token: write }
+env: { DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false' }
+concurrency: { group: nuget-release, cancel-in-progress: false }
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with: { global-json-file: global.json }
+      - id: stage
+        run: dotnet run --file tools/Release.cs -- stage "$GITHUB_REF_NAME" "$RUNNER_TEMP/nuget-release"
+      - run: dotnet run --file tools/Release.cs -- verify "$GITHUB_REF_NAME" "$RUNNER_TEMP/nuget-release"
+      - run: dotnet test --project tests/PodNet.IntegrationTests/PodNet.IntegrationTests.csproj --filter 'TestCategory=TemplateAcceptance'
+        env:
+          PODNET_TEMPLATE_PACKAGE: ${{ steps.stage.outputs.template_package }}
+          PODNET_SDK_VERSION: ${{ steps.stage.outputs.sdk_pin }}
+          PODNET_SDK_FEED: ${{ steps.stage.outputs.sdk_feed }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: nuget-release, path: '${{ runner.temp }}/nuget-release', if-no-files-found: error }
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841
+        with: { user: '${{ secrets.NUGET_USER }}' }
+      - env: { NUGET_API_KEY: '${{ steps.login.outputs.NUGET_API_KEY }}', GH_TOKEN: '${{ github.token }}' }
+        run: dotnet run --file tools/Release.cs -- publish "$GITHUB_REF_NAME" "$RUNNER_TEMP/nuget-release"

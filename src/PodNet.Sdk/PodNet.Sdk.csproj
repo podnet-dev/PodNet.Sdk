@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.Build.NoTargets">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <PackageId>PodNet.Sdk</PackageId>
+    <Version>0.1.0-preview.2</Version>
+    <Authors>podNET Hungary, Gábor Szabó</Authors>
+    <Description>Shared MSBuild conventions for podNET projects.</Description>
+    <PackageTags>PodNet;MSBuild;SDK</PackageTags>
+    <PackageType>MSBuildSdk</PackageType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/podnet-dev/PodNet.Sdk</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="Sdk/*.props;Sdk/*.targets" Pack="true" PackagePath="Sdk/" />
+    <None Include="Sdk/icon.png;Sdk/SPONSORS.md" Pack="true" PackagePath="Sdk/" />
+  </ItemGroup>
+</Project>

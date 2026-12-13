@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/PodNet.Sdk/PodNet.Sdk.csproj" />
+  <Project Path="src/PodNet.Templates/PodNet.Templates.csproj" />
+  <Project Path="src/PodNet.Templates.Drift/PodNet.Templates.Drift.csproj" />
+  <Project Path="tests/PodNet.IntegrationTests/PodNet.IntegrationTests.csproj" />
+  <Project Path="tests/PodNet.Templates.Drift.Tests/PodNet.Templates.Drift.Tests.csproj" />
+</Solution>

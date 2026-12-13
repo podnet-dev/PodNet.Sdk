@@ -1,0 +1,8 @@
+﻿<Project Sdk="MSTest.Sdk">
+	<PropertyGroup>
+				<TargetFramework>$(PodNetTestTargetFramework)</TargetFramework>
+	</PropertyGroup>
+	<ItemGroup>
+		<ProjectReference Include="..\..\src\ProjectTemplate\PodNet.ProjectTemplate.csproj" />
+	</ItemGroup>
+</Project>

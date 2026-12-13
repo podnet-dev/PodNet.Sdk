@@ -1,0 +1,19 @@
+name: SDK and template gates
+on: { pull_request: { branches: [main] } }
+permissions: { contents: read }
+env: { DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: 'false' }
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with: { global-json-file: global.json }
+      - run: dotnet run --file tools/Release.cs -- self-test
+      - run: dotnet test --project tests/PodNet.IntegrationTests/PodNet.IntegrationTests.csproj
+        env:
+          PODNET_ARTIFACT_OUTPUT: ${{ runner.temp }}/podnet-candidates
+      - run: dotnet test --project tests/PodNet.Templates.Drift.Tests/PodNet.Templates.Drift.Tests.csproj
+        env:
+          PODNET_DRIFT_SDK_FEED: ${{ runner.temp }}/podnet-candidates

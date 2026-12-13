@@ -1,0 +1,6 @@
+<Project>
+  <!-- The .NET SDK imports this after the project body, before choosing single- or multi-targeting. -->
+  <PropertyGroup Condition="'$(TargetFramework)' == '' And '$(TargetFrameworks)' == ''">
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+</Project>

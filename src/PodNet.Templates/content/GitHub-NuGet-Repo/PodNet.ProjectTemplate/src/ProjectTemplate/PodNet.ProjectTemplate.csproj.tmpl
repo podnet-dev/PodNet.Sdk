@@ -1,0 +1,10 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+	<PropertyGroup>
+				<_LibraryTargetFrameworks>$PodNetTargetFramework$</_LibraryTargetFrameworks>
+				<TargetFrameworks Condition="$(_LibraryTargetFrameworks.Contains(';'))">$(_LibraryTargetFrameworks)</TargetFrameworks>
+				<TargetFramework Condition="'$(TargetFrameworks)' == ''">$(_LibraryTargetFrameworks)</TargetFramework>
+		<IsPackable>true</IsPackable>
+		<Description>$PodNetPackageDescriptionXml$</Description>
+		<PackageTags>$PodNetPackageTagsXml$</PackageTags>
+	</PropertyGroup>
+</Project>

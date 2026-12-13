@@ -1,4 +1,4 @@
-﻿# How to Become a Sponsor
+# How to Become a Sponsor
 
 Although we do our open source work to show our appreciation and give back to the community through creation, you can show your support via [GitHub Sponsors](https://github.com/sponsors/podNET-Hungary), [Patreon](https://patreon.com/podNETHungary), or by taking a look at our courses (currently in Hungarian) on [our website](https://podnet.hu/).
 
