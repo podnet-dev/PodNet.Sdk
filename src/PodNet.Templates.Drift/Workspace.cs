@@ -13,7 +13,8 @@ sealed class Options
         for (int i = 0; i < args.Length; i += 2)
         {
             var key = args[i];
-            if (!names.Contains(key) || i + 1 == args.Length || args[i + 1].Length == 0 || !values.TryAdd(key, args[i + 1]))
+            if (!names.Contains(key) || i + 1 == args.Length || string.IsNullOrWhiteSpace(args[i + 1]) ||
+                args[i + 1].StartsWith("--", StringComparison.Ordinal) || !values.TryAdd(key, args[i + 1]))
                 throw new InvalidOperationException($"Invalid or repeated option: {key}");
         }
     }
@@ -71,6 +72,8 @@ sealed class Workspace : IDisposable
         environment = new()
         {
             ["DOTNET_CLI_HOME"] = Path.Combine(Root, "home"),
+            ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false",
+            ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false",
             ["NUGET_PACKAGES"] = Path.Combine(Root, "packages"),
             ["NUGET_HTTP_CACHE_PATH"] = Path.Combine(Root, "http"),
             ["NUGET_PLUGINS_CACHE_PATH"] = Path.Combine(Root, "plugins"),

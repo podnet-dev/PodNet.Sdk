@@ -12,6 +12,8 @@ namespace PodNet.IntegrationTests;
 public sealed class TemplateAcceptanceTests
 {
     private const string ToolVersion = "2.0.5";
+    private const string ToolManifest = ".config/dotnet-tools.json";
+    private const string TemplateRoot = "src/PodNet.Templates/content/GitHub-NuGet-Repo/PodNet.ProjectTemplate";
     private const string Description = "Research & development <safe> \"quoted\"";
     private const string Tags = "alpha & beta <tools>";
 
@@ -23,18 +25,21 @@ public sealed class TemplateAcceptanceTests
         Assert.IsFalse(names.Any(n => Matches(n, @"UNRELATED-LEFTOVER|(?:^|/)(?:bin|obj|artifacts|\.nuget|\.vs|\.vscode|\.idea)(?:/|$)")), "Build/editor debris in package.");
         Assert.AreEqual(1, names.Count(n => Matches(n, @"\.template\.config/template\.json$")), "Template metadata missing or ambiguous.");
         Assert.AreEqual(1, names.Count(n => Matches(n, @"/\.github/workflows/cd-nuget\.yml$")), "Hidden workflow missing or ambiguous.");
+        Assert.AreEqual(1, names.Count(n => n.EndsWith($"/{ToolManifest}", StringComparison.Ordinal)), "Local tool manifest missing or ambiguous.");
     }
 
     [TestMethod]
     [DataRow("net11.0", "Gate.Modern")]
     [DataRow("netstandard2.0", "Gate.Standard")]
+    [DataRow("net11.0;netstandard2.0", "Gate.Multi")]
     public void GeneratedRepositoryBuildsRunsTestsAndPacks(string framework, string name)
     {
         var candidate = TemplateUsesCandidate;
         var output = CreateDirectory(name);
         Run(output, candidate, "new", "pod-nuget-repo", "--debug:custom-hive", TemplateHive, "--name", name, "--output", output,
             "--description", Description, "--packageTags", Tags, "--targetFramework", framework);
-        var (root, solution, library, test) = CheckScaffold(output, framework);
+        var (root, solution, library, test) = CheckScaffold(output);
+        var frameworks = framework.Split(';');
 
         WriteNuGetConfig(Path.Combine(root, "NuGet.Config"), candidate ? Path.GetDirectoryName(Candidate) : null);
         var testFile = Path.Combine(Path.GetDirectoryName(test)!, "AcceptanceTests.cs");
@@ -49,7 +54,7 @@ public sealed class TemplateAcceptanceTests
         File.WriteAllText(testFile, failingTest);
         Run(root, candidate, "build", solution);
         CheckResolvedSdk(candidate);
-        CheckRestore(root, library, framework);
+        foreach (var tfm in frameworks) CheckRestore(root, library, tfm);
         CheckRestore(root, test, "net11.0");
         var (code, stdout, stderr) = Dotnet(root, candidate, ["test", "--project", test]);
         Assert.AreNotEqual(0, code, "Expected the generated test to fail.");
@@ -58,19 +63,26 @@ public sealed class TemplateAcceptanceTests
         Run(root, candidate, "test", "--project", test);
 
         var feed = CreateDirectory($"{name}-pack");
-        Run(root, candidate, "pack", library, "-c", "Release", "-o", feed, "-p:Version=1.2.3");
-        CheckGeneratedPackages(feed, framework, name);
+        Run(root, candidate, "pack", solution, "-c", "Release", $"-p:PackageOutputPath={feed}", "-p:Version=1.2.3");
+        CheckGeneratedPackages(feed, frameworks, name);
     }
 
-    private static (string Root, string Solution, string Library, string Test) CheckScaffold(string output, string framework)
+    private static (string Root, string Solution, string Library, string Test) CheckScaffold(string output)
     {
-        // The generated solution locates the repository root; don't assume the CLI's directory layout.
         var solutions = Directory.GetFiles(output, "*.slnx", SearchOption.AllDirectories);
         Assert.HasCount(1, solutions, "Expected one generated solution.");
         var solution = solutions[0];
         var root = Path.GetDirectoryName(solution)!;
-        var pin = ReadJson(Path.Combine(root, "global.json")).GetProperty("msbuild-sdks").GetProperty("PodNet.Sdk").GetString();
+        var global = ReadJson(Path.Combine(root, "global.json"));
+        Assert.AreEqual("disable", global.GetProperty("sdk").GetProperty("rollForward").GetString());
+        var pin = global.GetProperty("msbuild-sdks").GetProperty("PodNet.Sdk").GetString();
         Assert.AreEqual(SdkVersion, pin, "Generated SDK pin mismatch.");
+        var manifest = ReadJson(Path.Combine(root, ToolManifest));
+        Assert.IsTrue(manifest.GetProperty("isRoot").GetBoolean());
+        var tool = manifest.GetProperty("tools").GetProperty("podnet.templates.drift");
+        var expected = ReadJson(Path.Combine(Repo, TemplateRoot, ToolManifest)).GetProperty("tools").GetProperty("podnet.templates.drift");
+        Assert.AreEqual(expected.GetProperty("version").GetString(), tool.GetProperty("version").GetString());
+        Assert.AreEqual("podnet-templates-drift", tool.GetProperty("commands").EnumerateArray().Single().GetString());
 
         var libraries = Directory.GetFiles(Path.Combine(root, "src"), "*.csproj", SearchOption.AllDirectories);
         var tests = Directory.GetFiles(Path.Combine(root, "tests"), "*.csproj", SearchOption.AllDirectories);
@@ -90,13 +102,13 @@ public sealed class TemplateAcceptanceTests
         Assert.AreEqual(library, ProjectPath(Path.GetDirectoryName(test)!, reference), ignoreCase: OperatingSystem.IsWindows(), "Broken project reference.");
         Assert.AreEqual(Description, Property(project, "Description"), "Description XML roundtrip failed.");
         Assert.AreEqual(Tags, Property(project, "PackageTags"), "Tags XML roundtrip failed.");
-        Assert.AreEqual(framework, Property(project, "TargetFramework"), "Library framework mismatch.");
-        Assert.AreEqual("net11.0", Property(testXml, "TargetFramework"), "Test framework mismatch.");
         Assert.Contains("&amp;", libraryText, "XML ampersand was not encoded.");
         Assert.Contains("&lt;", libraryText, "XML opening angle bracket was not encoded.");
         Assert.Contains(Description, File.ReadAllText(Path.Combine(root, "README.md")), "README raw description missing.");
         var year = DateTime.UtcNow.Year;
-        Assert.Contains($"<PodNetCopyrightYear>{year}</PodNetCopyrightYear>", File.ReadAllText(Path.Combine(root, "Directory.Build.props")), "Copyright year missing.");
+        var props = XDocument.Load(Path.Combine(root, "Directory.Build.props"));
+        Assert.AreEqual(year.ToString(), Property(props, "PodNetCopyrightYear"), "Copyright year missing.");
+        Assert.AreEqual("net11.0", Property(props, "PodNetTestTargetFramework"));
         Assert.Contains($"Copyright (c) {year}", File.ReadAllText(Path.Combine(root, "LICENSE")), "License year missing.");
         var allFiles = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
         Assert.IsFalse(allFiles.Any(f => Matches(Path.GetFileName(f), @"UNRELATED-LEFTOVER|\.tmpl$|\.sln$")), "Unexpected generated file.");
@@ -124,7 +136,7 @@ public sealed class TemplateAcceptanceTests
         Assert.AreEqual($"{ToolId}/{ToolVersion}", resolved[0], ignoreCase: true, $"Unexpected tool version for {project} ({framework}).");
     }
 
-    private static void CheckGeneratedPackages(string feed, string framework, string name)
+    private static void CheckGeneratedPackages(string feed, string[] frameworks, string name)
     {
         var generated = Directory.GetFiles(feed, "*.nupkg").Where(f => !f.EndsWith(".symbols.nupkg", StringComparison.OrdinalIgnoreCase)).ToArray();
         var symbols = Directory.GetFiles(feed, "*.snupkg");
@@ -133,13 +145,14 @@ public sealed class TemplateAcceptanceTests
         Assert.HasCount(1, symbols, "Expected one generated symbol package.");
         Assert.AreEqual($"{id}.1.2.3.nupkg", Path.GetFileName(generated[0]), "Unexpected generated package ID.");
         Assert.AreEqual($"{id}.1.2.3.snupkg", Path.GetFileName(symbols[0]), "Unexpected symbol package ID.");
-        CheckArchive(symbols[0], [$"lib/{framework}/{id}.pdb"]);
-        CheckArchive(generated[0], [], (_, nuspec) =>
+        CheckArchive(symbols[0], frameworks.Select(tfm => $"lib/{tfm}/{id}.pdb").ToArray());
+        CheckArchive(generated[0], frameworks.Select(tfm => $"lib/{tfm}/{id}.dll").ToArray(), (_, nuspec) =>
         {
             var metadata = nuspec.Descendants().Single(e => e.Name.LocalName == "metadata");
             Assert.AreEqual(id, (string?)metadata.Element(metadata.Name.Namespace + "id"), "Package ID mismatch.");
             Assert.AreEqual(Description, (string?)metadata.Element(metadata.Name.Namespace + "description"), "Package description mismatch.");
             Assert.AreEqual(Tags, (string?)metadata.Element(metadata.Name.Namespace + "tags"), "Package tags mismatch.");
+            Assert.IsNull(metadata.Element(metadata.Name.Namespace + "releaseNotes"), "Unexpected default release notes.");
             Assert.IsFalse(metadata.Descendants().Where(e => e.Name.LocalName == "dependency").Any(e =>
                 string.Equals((string?)e.Attribute("id"), ToolId, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals((string?)e.Attribute("id"), "PodNet.Sdk", StringComparison.OrdinalIgnoreCase)), "Build tool or SDK leaked into package dependencies.");

@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="src/PodNet.Sdk/PodNet.Sdk.csproj" />
-  <Project Path="src/PodNet.Templates/PodNet.Templates.csproj" />
-</Solution>

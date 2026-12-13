@@ -3,9 +3,9 @@ $PodNetPackageDescription$
 
 ## Development
 
-Install the stable .NET SDK specified in `global.json`. The preview `PodNet.Sdk` must be available from a configured NuGet source before evaluating projects. Add library code under `src` and real source tests under `tests`; the test project targets .NET 11 even if the library targets an earlier framework.
+Install the exact .NET SDK specified in `global.json` and make the pinned `PodNet.Sdk` available from a configured NuGet source. Add library code under `src` and tests under `tests`. Set `PodNetTestTargetFramework` in `Directory.Build.props` to a runnable framework compatible with the library's targets.
 
-Run `dotnet build` and `dotnet pack -c Release` from the repository root. After adding tests, run `dotnet test`; an empty test project is not a meaningful test suite and may return a non-success exit code. Update `PodNetCopyrightYear` in `Directory.Build.props` each year before a Release pack. Review the package metadata and repository URLs before publishing.
+Run `dotnet build`, `dotnet test` after adding tests, and `dotnet pack -c Release` from the repository root. Keep `PodNetCopyrightYear` in `Directory.Build.props` set to the current UTC year for packing, and review the package metadata before publishing. When the pinned drift tool is available, run `dotnet tool restore` to install it locally.
 
 ## Publishing
 

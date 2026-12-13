@@ -100,6 +100,7 @@ public sealed class IntegrationSuite
             start.Environment["NUGET_HTTP_CACHE_PATH"] = Path.Combine(cache, "http-cache");
             start.Environment.Remove("NUGET_FALLBACK_PACKAGES");
             start.Environment["DOTNET_CLI_HOME"] = Path.Combine(cache, "dotnet-home");
+            start.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
         }
         start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         start.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
@@ -174,9 +175,8 @@ public sealed class IntegrationSuite
             File.WriteAllText(Path.Combine(debris, "UNRELATED-LEFTOVER.txt"), "not part of template");
         }
         var output = CreateDirectory("template-feed");
-        const string version = "0.1.0-preview.1";
-        Run(source, null, "pack", $"{projectDir}/PodNet.Templates.csproj", "-c", "Release", "-o", output, $"-p:Version={version}");
-        return StageGeneratedPackage(ExistingPackage(Path.Combine(output, $"PodNet.Templates.{version}.nupkg")));
+        Run(source, null, "pack", $"{projectDir}/PodNet.Templates.csproj", "-c", "Release", "-o", output, $"-p:Version={SdkVersion}");
+        return StageGeneratedPackage(ExistingPackage(Path.Combine(output, $"PodNet.Templates.{SdkVersion}.nupkg")));
     }
 
     private static string InstallTemplate()

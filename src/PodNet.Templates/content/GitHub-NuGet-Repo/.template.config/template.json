@@ -16,14 +16,14 @@
       "type": "parameter",
       "datatype": "text",
       "replaces": "$GlobalJsonSdkVersion$",
-      "description": "The value of the SDK to be used in global.json. Take care to define a specific version when using preview so that the .NET install script can pick up the correct version.",
+      "description": "The exact .NET SDK version to pin in global.json.",
       "defaultValue": "11.0.100"
     },
     "targetFramework": {
       "type": "parameter",
       "datatype": "text",
       "replaces": "$PodNetTargetFramework$",
-      "description": "The target framework to use (eg. 'netstandard2.0', 'net9.0').",
+      "description": "A library target framework or a semicolon-separated list (for example, 'net11.0;netstandard2.0').",
       "defaultValue": "net11.0"
     },
     "description": {

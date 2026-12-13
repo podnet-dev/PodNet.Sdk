@@ -1,6 +1,7 @@
 <Project>
-  <!-- Import once from the consumer's Directory.Build.props, not as the project SDK. -->
+  <!-- Import from Directory.Build.props alongside the project's own SDK. -->
   <PropertyGroup>
+    <BeforeMicrosoftNETSdkTargets Condition="'$(BeforeMicrosoftNETSdkTargets)' == ''">$(MSBuildThisFileDirectory)Framework.targets</BeforeMicrosoftNETSdkTargets>
     <LangVersion Condition="'$(LangVersion)' == ''">15.0</LangVersion>
     <Nullable Condition="'$(Nullable)' == ''">enable</Nullable>
     <ImplicitUsings Condition="'$(ImplicitUsings)' == ''">enable</ImplicitUsings>
@@ -9,7 +10,7 @@
     <Authors Condition="'$(Authors)' == ''">podNET Hungary, Gábor Szabó</Authors>
     <Company Condition="'$(Company)' == ''">podNET Hungary</Company>
     <GenerateDocumentationFile Condition="'$(GenerateDocumentationFile)' == ''">true</GenerateDocumentationFile>
-    <!-- Set before NuGet imports, so the reproducible-builds package does not default to embedded PDBs. -->
+    <!-- Keep portable PDBs when reproducible-builds would default to embedded. -->
     <DebugType Condition="'$(DebugType)' == ''">portable</DebugType>
     <PodNetRepositoryRoot Condition="'$(PodNetRepositoryRoot)' == ''">$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'Directory.Build.props'))</PodNetRepositoryRoot>
   </PropertyGroup>

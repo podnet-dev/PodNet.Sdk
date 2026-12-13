@@ -6,19 +6,11 @@ var result = new DriftResult();
 try
 {
     var options = new Options(args, "--repo-path", "--template-package", "--sdk-feed", "--primary-project", "--sdk-version");
-    Detect(options, result);
-    result.Status = result.Deltas.Count == 0 ? "clean" : "drift";
-}
-catch (Exception ex) { result.Reason = ex.Message; }
-Console.WriteLine(JsonSerializer.Serialize(result, DriftResult.Json));
-return result.Status switch { "clean" => 0, "drift" => 1, _ => 2 };
-
-static void Detect(Options options, DriftResult result)
-{
     var repo = Path.GetFullPath(options.Require("--repo-path"));
+    var templatePackage = options.Require("--template-package");
     var sdkVersion = options["--sdk-version"];
     using var workspace = new Workspace("podnet-templates-drift-", sdkVersion, repo);
-    var (package, hash) = workspace.SnapshotPackage(options.Require("--template-package"));
+    var (package, hash) = workspace.SnapshotPackage(templatePackage);
     result.TemplateSha256 = hash;
     var symbols = Workspace.ReadManifest(package);
     if (Workspace.Required(symbols, "sdkVersion") && sdkVersion == null)
@@ -102,17 +94,25 @@ static void Detect(Options options, DriftResult result)
     string? lastBaseline = null;
     foreach (var config in new[] { "Debug", "Release" })
     {
-        var tfms = Facts.Frameworks(facts.Evaluate(actual, primary, config)).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        var outer = facts.Evaluate(actual, primary, config);
+        var declaredTfms = Facts.Frameworks(outer);
+        var tfms = declaredTfms.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
         frameworks[config] = tfms;
+        var baselineKey = string.Join(';', declaredTfms);
+        if (!baselines.TryGetValue(baselineKey, out var baseline))
+        {
+            var root = workspace.Generate(name, baselineKey, description, packageTags);
+            var roles = facts.GeneratedRoles(root);
+            baselines[baselineKey] = baseline = (root, roles.Library, roles.Test, facts.SolutionMembers(root));
+        }
+        lastBaseline = baseline.Root;
+        var generated = facts.Evaluate(baseline.Root, baseline.Library, config);
+        if (!tfms.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(Facts.Frameworks(generated)) ||
+            (outer["TargetFrameworks"].Length != 0) != (generated["TargetFrameworks"].Length != 0))
+            throw new InvalidOperationException("Generated library did not adopt targetFramework");
+
         foreach (var tfm in tfms)
         {
-            if (!baselines.TryGetValue(tfm, out var baseline))
-            {
-                var root = workspace.Generate(name, tfm, description, packageTags);
-                var roles = facts.GeneratedRoles(root);
-                baselines[tfm] = baseline = (root, roles.Library, roles.Test, facts.SolutionMembers(root));
-            }
-            lastBaseline = baseline.Root;
             var bp = facts.Evaluate(baseline.Root, baseline.Library, config, tfm);
             var rp = facts.Evaluate(actual, primary, config, tfm);
             foreach (var key in new[] { "Description", "PackageTags", "PackageId" })
@@ -131,10 +131,8 @@ static void Detect(Options options, DriftResult result)
                     if (!exists) facts.Compare("project/" + role, actualRel, null);
                 }
                 if (!exists) continue;
-                var expectedTfms = Facts.Frameworks(facts.Evaluate(baseline.Root, expected, config));
-                if (role == "library" && !expectedTfms.Contains(tfm, StringComparer.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Generated library did not adopt targetFramework");
-                var actualTfms = Facts.Frameworks(facts.Evaluate(actual, project, config));
+                var expectedTfms = role == "library" ? [tfm] : Facts.Frameworks(facts.Evaluate(baseline.Root, expected, config));
+                var actualTfms = role == "library" ? tfms : Facts.Frameworks(facts.Evaluate(actual, project, config));
                 foreach (var f in expectedTfms)
                 {
                     var key = $"{role}/{config}/{f}";
@@ -149,3 +147,7 @@ static void Detect(Options options, DriftResult result)
     }
     facts.CompareWorkflow(lastBaseline!, actual);
 }
+catch (Exception ex) { result.Reason = ex.Message; }
+if (result.Reason == null) result.Status = result.Deltas.Count == 0 ? "clean" : "drift";
+Console.WriteLine(JsonSerializer.Serialize(result, DriftResult.Json));
+return result.Status switch { "clean" => 0, "drift" => 1, _ => 2 };

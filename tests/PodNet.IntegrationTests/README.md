@@ -1,12 +1,12 @@
 # SDK and template integration tests
 
-Run from the repository root with the SDK pinned in `global.json` and access to nuget.org:
+Run from the repository root with access to nuget.org and the exact .NET SDK pinned by the template's `--sdkVersion` default installed:
 
 ```text
 dotnet test --project tests/PodNet.IntegrationTests/PodNet.IntegrationTests.csproj
 ```
 
-Use `--list-tests` for discovery, `--filter 'TestCategory=SdkIntegration'` for the SDK and legacy package checks, or `--filter 'TestCategory=TemplateAcceptance'` for the template archive and both generated repositories. Pass filters directly to `dotnet test` (no `--` separator). To combine discovery with a filter, spell out `--list-tests text` before `--filter`.
+Use `--list-tests` for discovery, `--filter 'TestCategory=SdkIntegration'` for the SDK and legacy package checks, or `--filter 'TestCategory=TemplateAcceptance'` for the template archive and generated repositories. Pass filters directly to `dotnet test` (no `--` separator). To combine discovery with a filter, spell out `--list-tests text` before `--filter`.
 
 | Environment variable | Meaning |
 | --- | --- |

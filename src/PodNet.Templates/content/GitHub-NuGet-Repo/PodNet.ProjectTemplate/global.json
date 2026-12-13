@@ -1,7 +1,7 @@
 {
   "sdk": {
     "version": "$GlobalJsonSdkVersion$",
-    "rollForward": "latestPatch",
+    "rollForward": "disable",
     "allowPrerelease": false
   },
   "msbuild-sdks": {

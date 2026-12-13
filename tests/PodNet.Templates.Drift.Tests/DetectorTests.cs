@@ -17,18 +17,25 @@ public sealed class DetectorTests
     public void GenerateFixture()
     {
         var candidate = Environment.GetEnvironmentVariable("PODNET_DRIFT_TEMPLATE_PACKAGE");
-        if (string.IsNullOrEmpty(candidate)) Assert.Inconclusive("Set PODNET_DRIFT_TEMPLATE_PACKAGE to run package integration tests.");
         feed = Environment.GetEnvironmentVariable("PODNET_DRIFT_SDK_FEED");
         if (feed != null) feed = Path.GetFullPath(feed);
+        if (string.IsNullOrEmpty(candidate) && feed != null)
+            candidate = Directory.GetFiles(feed, "PodNet.Templates.*.nupkg").Single();
+        if (string.IsNullOrEmpty(candidate)) Assert.Inconclusive("Set PODNET_DRIFT_TEMPLATE_PACKAGE to run package integration tests.");
         sdkVersion = Environment.GetEnvironmentVariable("PODNET_DRIFT_SDK_VERSION");
         workspace = new Workspace("podnet-probe-", sdkVersion);
         (package, hash) = workspace.SnapshotPackage(candidate);
         Workspace.ReadManifest(package);
         workspace.ConfigureFeed(feed);
         workspace.Install(package);
-        root = workspace.Generate("DriftProbe", Environment.GetEnvironmentVariable("PODNET_DRIFT_TARGET_FRAMEWORK"), "Probe & description", "extra");
+        Generate(Environment.GetEnvironmentVariable("PODNET_DRIFT_TARGET_FRAMEWORK"));
+        framework = Facts.Frameworks(new Facts(workspace, []).Evaluate(root, primary, "Release"))[0];
+    }
+
+    void Generate(string? frameworks)
+    {
+        root = workspace!.Generate("DriftProbe", frameworks, "Probe & description", "extra");
         primary = Files.Find(root, ".csproj").Single(p => Facts.InRole(root, p, "src"));
-        framework = XDocument.Load(primary).Descendants("TargetFramework").Single().Value;
     }
 
     [TestCleanup]
@@ -68,6 +75,35 @@ public sealed class DetectorTests
 
     [TestMethod]
     public void GeneratedRepositoryIsClean() => Check(0);
+
+    [TestMethod]
+    public void ExplicitReleaseNotesAreNotDrift()
+    {
+        var project = XDocument.Load(primary);
+        project.Root!.Add(new XElement("PropertyGroup", new XElement("PackageReleaseNotes", "Project-specific notes")));
+        project.Save(primary);
+        Check(0);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void GeneratedMultiTargetRepository(bool changeOneFramework)
+    {
+        const string secondFramework = "netstandard2.0";
+        Generate($"net11.0;{secondFramework}");
+        if (changeOneFramework)
+        {
+            var project = XDocument.Load(primary);
+            project.Root!.Add(new XElement("PropertyGroup",
+                new XAttribute("Condition", $"'$(Configuration)|$(TargetFramework)' == 'Release|{secondFramework}'"),
+                new XElement("Nullable", "disable")));
+            project.Save(primary);
+            Values(Check(1, [$"library/Release/{secondFramework}/Nullable"]), "enable", "disable");
+        }
+        else
+            Check(0);
+    }
 
     [TestMethod]
     [DataRow("ref/DotNet.ReproducibleBuilds", "[2.0.5]", "[99.0.0]", "all")]
@@ -227,7 +263,6 @@ static class DetectorProcess
         var (code, output, error) = workspace.Run(workspace.Root, [typeof(Workspace).Assembly.Location, .. args]);
         var diagnostic = $"Detector exit {code}: {error}{output}";
         Assert.AreEqual(expectedCode, code, diagnostic);
-        // Parsing the whole stream rejects a second JSON object or stray launcher output.
         var report = JsonNode.Parse(output)!.AsObject();
         Assert.AreEqual(1, (int?)report["schemaVersion"], diagnostic);
         Assert.AreEqual(new[] { "clean", "drift", "unable" }[expectedCode], (string?)report["status"], diagnostic);
@@ -247,6 +282,22 @@ public sealed class DetectorContractTests
         using var workspace = new Workspace("podnet-cli-");
         var report = DetectorProcess.Check(workspace, 2);
         StringAssert.Contains((string?)report["reason"], "Missing required option: --repo-path");
+        Assert.IsNull(report["templateSha256"]);
+    }
+
+    [TestMethod]
+    [DataRow("", "Missing required option: --template-package")]
+    [DataRow("--unknown path", "Invalid or repeated option: --unknown")]
+    [DataRow("--sdk-version", "Invalid or repeated option: --sdk-version")]
+    [DataRow("--sdk-feed --primary-project", "Invalid or repeated option: --sdk-feed")]
+    [DataRow("--sdk-feed one --sdk-feed two", "Invalid or repeated option: --sdk-feed")]
+    public void InvalidArgumentsProduceUnableJson(string arguments, string reason)
+    {
+        using var workspace = new Workspace("podnet-cli-");
+        string[] args = arguments.Length == 0 ? ["--repo-path", "repo"] :
+            ["--repo-path", "repo", "--template-package", "example.nupkg", .. arguments.Split(' ')];
+        var report = DetectorProcess.Check(workspace, 2, args);
+        StringAssert.Contains((string?)report["reason"], reason);
         Assert.IsNull(report["templateSha256"]);
     }
 

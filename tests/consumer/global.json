@@ -1,5 +1,5 @@
 {
-  "sdk": { "version": "11.0.100", "rollForward": "latestPatch" },
+  "sdk": { "version": "11.0.100", "rollForward": "disable", "allowPrerelease": false },
   "msbuild-sdks": {
     "PodNet.Sdk": "0.1.0-preview.2",
     "MSTest.Sdk": "4.5.3"

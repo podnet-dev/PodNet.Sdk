@@ -1,8 +1,0 @@
-<Project>
-
-	<Target Name="PodNetCheckPack" BeforeTargets="Pack">
-		<Error Condition="'$(Description)' == ''" Text="The MSBuild property 'Description' should be set." />
-		<Error Condition="'$(PackageTags)' == ''" Text="The MSBuild property 'PackageTags' should be set." />
-	</Target>
-
-</Project>

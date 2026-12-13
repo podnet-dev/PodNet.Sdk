@@ -3,18 +3,18 @@ Custom .NET repository templates for PodNet packages. This is a template package
 
 ## Usage
 
-Install the actual candidate `.nupkg` with `dotnet new install <path-to-PodNet.Templates.nupkg>`, then run `dotnet new pod-nuget-repo --name Example --description "Example library" --packageTags "example library"`. The generated repository lives in `<output>/PodNet.Example`.
+Install with `dotnet new install PodNet.Templates`, or pass the path to a local `.nupkg` to test a candidate. Then run `dotnet new pod-nuget-repo --name Example --description "Example library" --packageTags "example library"`. The generated repository lives in `<output>/PodNet.Example`.
 
 | Option | Required | Default |
 |---|---|---|
 | `--description` | Yes | — |
 | `--packageTags` | Yes | — |
-| `--sdkVersion` | No | `11.0.100` |
+| `--sdkVersion` | No | See `dotnet new pod-nuget-repo --help` |
 | `--targetFramework` | No | `net11.0` |
 
-The library framework can be `netstandard2.0`; source tests run on `net11.0`. The generated `global.json` pins `PodNet.Sdk` 0.1.0-preview.2, `MSTest.Sdk` 4.5.3 and Microsoft.Testing.Platform. The shared SDK supplies C# 15 (there is no `--langVersion` option) and a private, exact `DotNet.ReproducibleBuilds` 2.0.5 reference for reproducible builds. Add real tests before relying on the test stage.
+Use `--targetFramework netstandard2.0` for a single target or quote a list such as `--targetFramework 'net11.0;netstandard2.0'` for multiple targets. Source tests use the separate `PodNetTestTargetFramework` in `Directory.Build.props` and must target a runnable framework compatible with the library.
 
-The SDK is not yet published. Configure a NuGet source containing the candidate before evaluating generated projects. Do not tag or publish generated repositories until the SDK and composite action release gates are complete. Update the generated copyright year annually. The generated README has build and publishing guidance.
+The generated `global.json` pins the .NET SDK without roll-forward, pins `PodNet.Sdk` and `MSTest.Sdk`, and selects Microsoft.Testing.Platform. The local tool manifest pins `PodNet.Templates.Drift`. For local candidates, configure a NuGet source containing the pinned packages before use. See the generated README for build and publishing guidance.
 
 ## Validate this repository
 
@@ -22,6 +22,6 @@ For existing repositories, see [semantic drift detection](../../docs/drift.md). 
 
 From the `PodNet.Sdk` repository root, follow the [integration test guide](../../tests/PodNet.IntegrationTests/README.md) to run MSTest acceptance and reuse the staged packages for [drift tests](../../docs/drift.md#ci-tests).
 
-Acceptance packs from an isolated copy without depending on the unpublished SDK, installs the exact package in a temporary template hive, and builds, tests and packs two generated repositories. It verifies the private, exact tooling reference in the restore graphs and the library PDB in the `.snupkg`. Neither the tooling nor the SDK may appear as a nuspec dependency. NuGet.org is required for dependencies.
+Acceptance installs the exact template package in a temporary hive and builds, tests and packs single- and multi-target generated repositories. It verifies private tooling references and symbols for each target framework. NuGet.org is required for dependencies.
 
 Pull-request CI validates candidates built from the checkout. The root [release workflow](../../README.md#release-staging) owns tag routing and publishing for both packages.

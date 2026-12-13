@@ -2,5 +2,6 @@
 	<Import Project="Sdk.props" Sdk="PodNet.Sdk" />
 	<PropertyGroup>
 		<PodNetCopyrightYear>$CopyrightYear$</PodNetCopyrightYear>
+		<PodNetTestTargetFramework Condition="'$(PodNetTestTargetFramework)' == ''">net11.0</PodNetTestTargetFramework>
 	</PropertyGroup>
 </Project>

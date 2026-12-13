@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "isRoot": true,
+  "tools": {
+    "podnet.templates.drift": {
+      "version": "0.1.0-preview.2",
+      "commands": ["podnet-templates-drift"]
+    }
+  }
+}

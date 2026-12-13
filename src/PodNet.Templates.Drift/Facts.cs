@@ -21,7 +21,7 @@ sealed class Facts(Workspace workspace, List<Delta> deltas, string[]? managed = 
     public static readonly string[] Managed = ("LangVersion Nullable ImplicitUsings UseArtifactsOutput ArtifactsPath OutputPath IntermediateOutputPath " +
         "IsPackable IsTestProject IsTestingPlatformApplication OutputType EnableMSTestRunner TestingPlatformDotnetTestSupport PodNetCopyrightYear " +
         "PackageOutputPath GenerateDocumentationFile IncludeSymbols IncludeSource EmbedAllSources SymbolPackageFormat PackageReadmeFile PackageIcon " +
-        "PackageLicenseExpression PackageRequireLicenseAcceptance Copyright Authors Company RepositoryType RepositoryUrl PackageProjectUrl PackageReleaseNotes " +
+        "PackageLicenseExpression PackageRequireLicenseAcceptance Copyright Authors Company RepositoryType RepositoryUrl PackageProjectUrl " +
         "PodNetIncludeDefaultReadmePath PodNetIncludeDefaultIcon PodNetIncludeDefaultSponsorsFile NugetizerIntegrationTest").Split(' ');
     static readonly string[] ExtraProperties = "TargetFramework TargetFrameworks Description PackageTags PackageId MSBuildProjectName ManagePackageVersionsCentrally".Split(' ');
     static readonly HashSet<string> Paths = ["ArtifactsPath", "OutputPath", "IntermediateOutputPath", "PackageOutputPath"];

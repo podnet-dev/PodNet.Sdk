@@ -39,7 +39,7 @@ public sealed class SdkIntegrationTests
     [TestMethod]
     public void SdkPackageContainsOnlyBuildAssetsAndHasNoDependencies()
     {
-        CheckArchive(Candidate, ["Sdk/Sdk.props", "Sdk/Sdk.targets", "Sdk/icon.png", "Sdk/SPONSORS.md"], (zip, metadata) =>
+        CheckArchive(Candidate, ["Sdk/Sdk.props", "Sdk/Sdk.targets", "Sdk/Framework.targets", "Sdk/icon.png", "Sdk/SPONSORS.md"], (zip, metadata) =>
         {
             Assert.IsFalse(zip.Entries.Any(e => e.FullName.StartsWith("lib/", StringComparison.OrdinalIgnoreCase)), "SDK package unexpectedly has library assets.");
             Assert.IsTrue(metadata.Descendants().Any(e => e.Name.LocalName == "packageType" && (string?)e.Attribute("name") == "MSBuildSdk"), "MSBuildSdk package type missing.");
@@ -54,11 +54,13 @@ public sealed class SdkIntegrationTests
         var library = Path.Combine(consumer, "src/Fixture/Fixture.csproj");
         var tests = Path.Combine(consumer, "tests/Fixture.Tests/Fixture.Tests.csproj");
         var overrides = Path.Combine(consumer, "src/Overrides/Overrides.csproj");
+        var year = XDocument.Load(Path.Combine(consumer, "Directory.Build.props")).Descendants("PodNetCopyrightYear").Single().Value;
         Assert.IsFalse(Directory.Exists(Path.Combine(consumer, "artifacts")), "Consumer was already restored.");
         CheckProperties(Evaluate(library), ("LangVersion", "15.0"), ("Nullable", "enable"), ("ImplicitUsings", "enable"),
             ("UseArtifactsOutput", "true"), ("IsPackable", "true"), ("PackageLicenseExpression", "MIT"),
             ("IncludeSymbols", "true"), ("GenerateDocumentationFile", "true"), ("RepositoryUrl", "https://github.com/podnet-dev/Fixture"),
-            ("Authors", "podNET Hungary, Gábor Szabó"), ("Company", "podNET Hungary"), ("Copyright", "Copyright (c) 2026 podNET Hungary"));
+            ("Authors", "podNET Hungary, Gábor Szabó"), ("Company", "podNET Hungary"),
+            ("Copyright", $"Copyright (c) {year} podNET Hungary"));
         CheckProperties(Evaluate(tests), ("IsPackable", "false"));
         CheckProperties(Evaluate(library, "-p:LangVersion=14.0", "-p:Copyright=Explicit Copyright", "-p:RepositoryUrl=https://example.org/repo", "-p:IncludeSymbols=false"),
             ("LangVersion", "14.0"), ("Copyright", "Explicit Copyright"), ("RepositoryUrl", "https://example.org/repo"), ("IncludeSymbols", "false"));
@@ -69,6 +71,26 @@ public sealed class SdkIntegrationTests
         CheckResolvedSdk(candidate: true, freshResolution: true);
 
         JsonElement Evaluate(string project, params string[] options) => Properties(consumer, project, options, freshResolution: true);
+    }
+
+    [TestMethod]
+    [DataRow("Microsoft.NET.Sdk", "", "net11.0", "", ".NETCoreApp")]
+    [DataRow("Microsoft.NET.Sdk", "<TargetFramework>netstandard2.0</TargetFramework>", "netstandard2.0", "", ".NETStandard")]
+    [DataRow("Microsoft.NET.Sdk", "<TargetFrameworks>net11.0;netstandard2.0</TargetFrameworks>", "", "net11.0;netstandard2.0", "")]
+    [DataRow("MSTest.Sdk", "", "net11.0", "", ".NETCoreApp")]
+    [DataRow("Microsoft.NET.Sdk.Razor", "", "net11.0", "", ".NETCoreApp")]
+    public void FrameworkDefaultRunsBeforeNetSdkDispatch(string sdk, string projectProperties, string framework, string frameworks, string identifier)
+    {
+        var name = $"{sdk}-{(frameworks.Length == 0 ? framework : "multi")}";
+        var root = Directory.CreateDirectory(Path.Combine(Consumer, "evaluation", name)).FullName;
+        var project = Path.Combine(root, $"{name}.csproj");
+        File.WriteAllText(project, $"""
+            <Project Sdk="{sdk}">
+              <PropertyGroup>{projectProperties}</PropertyGroup>
+            </Project>
+            """);
+        CheckProperties(Properties(Consumer, project, []), ("TargetFramework", framework), ("TargetFrameworks", frameworks),
+            ("TargetFrameworkIdentifier", identifier), ("IsCrossTargetingBuild", frameworks.Length == 0 ? "" : "true"), ("IsPackable", "false"));
     }
 
     [TestMethod]
@@ -113,40 +135,38 @@ public sealed class SdkIntegrationTests
         => Run(Consumer, true, "test", "--project", Tests, "-c", "Release", "-p:PodNetCopyrightYear=2000");
 
     [TestMethod]
-    [DataRow("2000")]
-    [DataRow("")]
-    public void ReleasePackRejectsInvalidCopyrightYear(string year)
+    [DataRow("Release", "PodNetCopyrightYear", "2000")]
+    [DataRow("Release", "PodNetCopyrightYear", "")]
+    [DataRow("Debug", "PodNetCopyrightYear", "2000")]
+    [DataRow("Debug", "Description", "Package Description")]
+    [DataRow("Debug", "PackageTags", "")]
+    public void PackRejectsInvalidMetadata(string configuration, string property, string value)
     {
-        var output = Path.Combine(Work, $"bad-pack-{year}");
-        var (code, stdout, stderr) = Dotnet(Consumer, true, ["pack", Library, "-c", "Release", "-o", output, $"-p:PodNetCopyrightYear={year}"]);
+        var output = Path.Combine(Work, $"bad-pack-{configuration}-{property}-{value}");
+        List<string> args = ["pack", Library, "-c", configuration, "-o", output, $"-p:{property}={value}"];
+        if (property != "PodNetCopyrightYear") args.Add($"-p:PodNetCopyrightYear={DateTime.UtcNow.Year}");
+        var (code, stdout, stderr) = Dotnet(Consumer, true, [.. args]);
         var diagnostic = stdout + stderr;
         Assert.AreNotEqual(0, code, $"Pack unexpectedly succeeded: {diagnostic}");
-        Assert.Contains("PodNetCopyrightYear", diagnostic, StringComparison.OrdinalIgnoreCase, $"Expected copyright diagnostic: {diagnostic}");
-        Assert.IsFalse(Directory.Exists(output) && Directory.EnumerateFiles(output, "*.nupkg").Any(), "A package was created despite invalid copyright year.");
+        var message = property == "PodNetCopyrightYear" ? $"Set {property}" : $"Set the {property} MSBuild property";
+        Assert.Contains(message, diagnostic, StringComparison.OrdinalIgnoreCase, $"Expected metadata diagnostic: {diagnostic}");
+        Assert.IsFalse(Directory.Exists(output) && Directory.EnumerateFiles(output, "*.nupkg").Any(), "A package was created despite invalid metadata.");
     }
 
     [TestMethod]
     public void ConsumerPackageContainsAssetsAndSymbolsWithoutBuildDependency()
     {
         var output = Path.Combine(Work, "consumer-pack");
-        Run(Consumer, true, "pack", Library, "-c", "Release", "-o", output, $"-p:PodNetCopyrightYear={DateTime.UtcNow.Year}", "-p:Copyright=Explicit Copyright");
+        Run(Consumer, true, "pack", Library, "-c", "Release", "-o", output, $"-p:PodNetCopyrightYear={DateTime.UtcNow.Year}",
+            "-p:Copyright=Explicit Copyright", "-p:PackageReleaseNotes=Explicit release notes");
         CheckArchive(Path.Combine(output, "Fixture.1.0.0.nupkg"), ["README.md", "icon.png", "SPONSORS.md", "lib/netstandard2.0/Fixture.dll", "lib/netstandard2.0/Fixture.xml"], (_, metadata) =>
         {
             Assert.IsTrue(metadata.Descendants().Any(e => e.Name.LocalName == "copyright" && e.Value == "Explicit Copyright"), "Explicit copyright missing from package.");
+            Assert.IsTrue(metadata.Descendants().Any(e => e.Name.LocalName == "releaseNotes" && e.Value == "Explicit release notes"), "Explicit release notes missing from package.");
             CollectionAssert.AreEqual(new[] { "System.Memory" }, Dependencies(metadata).ToArray(), "Unexpected public dependencies.");
         });
         Assert.HasCount(1, Directory.GetFiles(output, "*.snupkg"), "Symbol package missing or ambiguous.");
         CheckArchive(Path.Combine(output, "Fixture.1.0.0.snupkg"), ["lib/netstandard2.0/Fixture.pdb"]);
-    }
-
-    [TestMethod]
-    public void LegacyPackageStillPacksExpectedAssets()
-    {
-        const string version = "0.0.1-gate2";
-        var output = CreateDirectory("legacy-pack");
-        PackRepositoryProject("src/PodNet.NuGet.Core/PodNet.NuGet.Core.csproj", output, version);
-        CheckArchive(Path.Combine(output, $"PodNet.NuGet.Core.{version}.nupkg"),
-            ["build/PodNet.NuGet.Core.props", "build/PodNet.NuGet.Core.targets", "build/icon.png", "build/SPONSORS.md", "lib/netstandard2.0/_._"]);
     }
 
     private static string[] CheckRestore(string project, string scenario, string? expectedVersion, bool central, params string[] options)
@@ -181,7 +201,7 @@ public sealed class SdkIntegrationTests
 
     private static JsonElement Properties(string consumer, string project, string[] options, bool freshResolution = false)
     {
-        const string names = "LangVersion,Nullable,ImplicitUsings,UseArtifactsOutput,IsPackable,Authors,Company,Copyright,RepositoryUrl,PackageLicenseExpression,IncludeSymbols,GenerateDocumentationFile,Deterministic,DeterministicSourcePaths,ContinuousIntegrationBuild,DebugType";
+        const string names = "TargetFramework,TargetFrameworks,TargetFrameworkIdentifier,IsCrossTargetingBuild,LangVersion,Nullable,ImplicitUsings,UseArtifactsOutput,IsPackable,Authors,Company,Copyright,RepositoryUrl,PackageLicenseExpression,IncludeSymbols,GenerateDocumentationFile,Deterministic,DeterministicSourcePaths,ContinuousIntegrationBuild,DebugType";
         string[] arguments = ["msbuild", project, $"-getProperty:{names}", ..options, "-v:q"];
         var result = Dotnet(consumer, true, arguments, freshResolution);
         CheckSuccess(result, arguments);
