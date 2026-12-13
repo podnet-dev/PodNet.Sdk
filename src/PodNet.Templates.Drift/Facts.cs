@@ -1,16 +1,30 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 sealed record Delta(string Fact, object? Expected, object? Actual);
 
+sealed record PrimaryInference(string Value, string Confidence);
+sealed record InputInference(string Name, string Description, string PackageTags, string Confidence);
+
+sealed class DriftInference
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PrimaryInference? Primary { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InputInference? Inputs { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, string[]>? Frameworks { get; set; }
+}
+
 sealed class DriftResult
 {
     public int SchemaVersion => 1;
-    public string Status { get; set; } = "unable";
+    public string Status => Reason != null ? "unable" : Deltas.Count == 0 ? "clean" : "drift";
     public string? TemplateSha256 { get; set; }
-    public Dictionary<string, object> Inference { get; } = [];
+    public DriftInference Inference { get; } = new();
     public List<Delta> Deltas { get; } = [];
     public string? Reason { get; set; }
     public static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -26,15 +40,34 @@ sealed class Facts(Workspace workspace, List<Delta> deltas, string[]? managed = 
     static readonly string[] ExtraProperties = "TargetFramework TargetFrameworks Description PackageTags PackageId MSBuildProjectName ManagePackageVersionsCentrally".Split(' ');
     static readonly HashSet<string> Paths = ["ArtifactsPath", "OutputPath", "IntermediateOutputPath", "PackageOutputPath"];
     readonly string[] managed = managed ?? Managed;
-    readonly Dictionary<(string Project, string Configuration, string Framework), Evaluation> evaluations = [];
+    readonly Dictionary<(string Project, string Configuration, string? Framework), Evaluation> evaluations = [];
 
-    public sealed record Evaluation(Dictionary<string, string> Properties, Dictionary<string, Dictionary<string, string>[]> Items)
+    public sealed class Evaluation
     {
+        public required Dictionary<string, string> Properties { get; init; }
+        public required EvaluatedItems Items { get; init; }
         public string this[string key] => Properties[key];
         public bool IsTrue(string key) => string.Equals(this[key], "true", StringComparison.OrdinalIgnoreCase);
         public bool Runnable => (IsTrue("IsTestProject") || IsTrue("IsTestingPlatformApplication")) && !IsTrue("NugetizerIntegrationTest");
-        public bool References(string path) => Items["ProjectReference"].Any(r => string.Equals(r.GetValueOrDefault("FullPath"), path, Files.PathComparison));
+        public bool References(string path) => Items.ProjectReference.Any(r => string.Equals(r.FullPath, path, Files.PathComparison));
     }
+
+    public sealed class EvaluatedItems
+    {
+        public required PackageItem[] PackageReference { get; init; }
+        public required PackageItem[] PackageVersion { get; init; }
+        public required ProjectItem[] ProjectReference { get; init; }
+    }
+
+    public sealed record PackageItem
+    {
+        public required string Identity { get; init; }
+        public string? Version { get; init; }
+        public string? VersionOverride { get; init; }
+        public string? PrivateAssets { get; init; }
+    }
+
+    public sealed record ProjectItem(string? FullPath);
 
     public void Compare(string fact, object? expected, object? actual)
     {
@@ -70,15 +103,19 @@ sealed class Facts(Workspace workspace, List<Delta> deltas, string[]? managed = 
         return xml.Descendants("Project").Attributes("Path").Select(a => Files.Relative(root, Path.GetFullPath(a.Value.Replace('\\', '/'), root))).ToHashSet(StringComparer.Ordinal);
     }
 
-    public Evaluation Evaluate(string root, string project, string config, string framework = "")
+    public Evaluation Evaluate(string root, string project, string config, string? framework = null)
     {
         var key = (project, config, framework);
         if (evaluations.TryGetValue(key, out var evaluation)) return evaluation;
         List<string> args = ["msbuild", project, "-nologo", "-verbosity:quiet", "-nodeReuse:false", "-property:Configuration=" + config,
             "-getProperty:" + string.Join(',', managed.Concat(ExtraProperties)), "-getItem:PackageReference,PackageVersion,ProjectReference"];
-        if (framework.Length != 0) args.Add("-property:TargetFramework=" + framework);
-        return evaluations[key] = JsonSerializer.Deserialize<Evaluation>(workspace.Dotnet(root, [.. args]))!;
+        if (framework != null) args.Add("-property:TargetFramework=" + framework);
+        var output = workspace.Dotnet(root, [.. args]);
+        return evaluations[key] = JsonSerializer.Deserialize<Evaluation>(output, EvaluationJson)
+            ?? throw new InvalidDataException($"Missing MSBuild evaluation for {project}");
     }
+
+    static readonly JsonSerializerOptions EvaluationJson = new() { RespectNullableAnnotations = true };
 
     public static string[] Frameworks(Evaluation evaluation)
     {
@@ -111,27 +148,26 @@ sealed class Facts(Workspace workspace, List<Delta> deltas, string[]? managed = 
         return expected;
     }
 
-    static Dictionary<string, Dictionary<string, string>> Versions(IEnumerable<Dictionary<string, string>> items)
+    static Dictionary<string, PackageItem> IndexPackages(PackageItem[] items)
     {
-        Dictionary<string, Dictionary<string, string>> map = new(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, PackageItem> map = new(StringComparer.OrdinalIgnoreCase);
         foreach (var item in items)
-            if (!map.TryAdd(item["Identity"], item)) throw new InvalidOperationException($"Ambiguous duplicate package: {item["Identity"]}");
+            if (!map.TryAdd(item.Identity, item)) throw new InvalidOperationException($"Ambiguous duplicate package: {item.Identity}");
         return map;
     }
 
-    static Dictionary<string, string> PackageFacts(Evaluation evaluation, Dictionary<string, Dictionary<string, string>> refs)
+    static Dictionary<string, string> PackageFacts(Evaluation evaluation, Dictionary<string, PackageItem> refs)
     {
-        var central = Versions(evaluation.Items["PackageVersion"]);
+        var central = IndexPackages(evaluation.Items.PackageVersion);
         Dictionary<string, string> facts = new(StringComparer.OrdinalIgnoreCase);
         static string Normalize(string? value) => (value ?? "").Trim().Replace(" ", "").ToLowerInvariant();
         foreach (var (id, item) in refs)
         {
-            var version = item.GetValueOrDefault("VersionOverride");
-            if (string.IsNullOrEmpty(version)) version = item.GetValueOrDefault("Version");
-            if (string.IsNullOrEmpty(version) && evaluation.IsTrue("ManagePackageVersionsCentrally") && central.TryGetValue(id, out var entry)) version = entry.GetValueOrDefault("Version");
+            var version = string.IsNullOrEmpty(item.VersionOverride) ? item.Version : item.VersionOverride;
+            if (string.IsNullOrEmpty(version) && evaluation.IsTrue("ManagePackageVersionsCentrally")) version = central.GetValueOrDefault(id)?.Version;
             facts["ref/" + id] = Normalize(version);
         }
-        foreach (var (id, item) in central) facts["central/" + id] = Normalize(item.GetValueOrDefault("Version"));
+        foreach (var (id, item) in central) facts["central/" + id] = Normalize(item.Version);
         return facts;
     }
 
@@ -154,8 +190,8 @@ sealed class Facts(Workspace workspace, List<Delta> deltas, string[]? managed = 
             }
             Compare($"{prefix}/{key}", Normalize(e[key], baseline, expectedProject), Normalize(a[key], actual, actualProject));
         }
-        var er = Versions(e.Items["PackageReference"]);
-        var ar = Versions(a.Items["PackageReference"]);
+        var er = IndexPackages(e.Items.PackageReference);
+        var ar = IndexPackages(a.Items.PackageReference);
         var ef = PackageFacts(e, er);
         var af = PackageFacts(a, ar);
         foreach (var key in ef.Keys.Order(StringComparer.OrdinalIgnoreCase))
@@ -163,7 +199,7 @@ sealed class Facts(Workspace workspace, List<Delta> deltas, string[]? managed = 
             if (key.StartsWith("central/", StringComparison.Ordinal) && ef.ContainsKey("ref/" + key[8..])) continue;
             Compare($"{prefix}/package/{key}", ef[key], af.GetValueOrDefault(key));
         }
-        static string Privacy(Dictionary<string, string> item) => (item.GetValueOrDefault("PrivateAssets") ?? "").Trim().ToLowerInvariant();
+        static string Privacy(PackageItem item) => item.PrivateAssets?.Trim().ToLowerInvariant() ?? "";
         foreach (var id in er.Keys.Order(StringComparer.OrdinalIgnoreCase))
             if (Privacy(er[id]) == "all" && ar.TryGetValue(id, out var item)) Compare($"{prefix}/package/private-assets/{id}", "all", Privacy(item));
         const string legacy = "PodNet.NuGet.Core";

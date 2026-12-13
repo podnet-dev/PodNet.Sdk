@@ -13,6 +13,7 @@
     <RepositoryUrl>https://github.com/podnet-dev/PodNet.Sdk</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="System.CommandLine" Version="3.0.1" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
     <InternalsVisibleTo Include="PodNet.Templates.Drift.Tests" />
   </ItemGroup>

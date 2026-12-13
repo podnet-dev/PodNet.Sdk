@@ -5,31 +5,18 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 
-sealed class Options
-{
-    readonly Dictionary<string, string> values = new(StringComparer.Ordinal);
-    public Options(string[] args, params string[] names)
-    {
-        for (int i = 0; i < args.Length; i += 2)
-        {
-            var key = args[i];
-            if (!names.Contains(key) || i + 1 == args.Length || string.IsNullOrWhiteSpace(args[i + 1]) ||
-                args[i + 1].StartsWith("--", StringComparison.Ordinal) || !values.TryAdd(key, args[i + 1]))
-                throw new InvalidOperationException($"Invalid or repeated option: {key}");
-        }
-    }
-
-    public string? this[string key] => values.GetValueOrDefault(key);
-    public string Require(string key) => this[key] ?? throw new InvalidOperationException($"Missing required option: {key}");
-}
-
 static class Files
 {
     static readonly HashSet<string> Excluded = new([".git", ".nuget", ".vs", "artifacts", "bin", "obj", "TestResults", "node_modules"], StringComparer.OrdinalIgnoreCase);
     public static readonly StringComparison PathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     public static string Relative(string root, string path) => Path.GetRelativePath(root, path).Replace('\\', '/');
-    public static bool Inside(string root, string path) => Relative(root, path) is var rel && rel != ".." && !rel.StartsWith("../", StringComparison.Ordinal) && !Path.IsPathRooted(rel);
-    public static string Folder(string path) => Directory.CreateDirectory(path).FullName;
+
+    public static bool Inside(string root, string path)
+    {
+        var relative = Relative(root, path);
+        return relative != ".." && !relative.StartsWith("../", StringComparison.Ordinal) && !Path.IsPathRooted(relative);
+    }
+
     public static IEnumerable<string> Find(string root, string extension, bool recurse = true) =>
         Directory.EnumerateFiles(root, "*", recurse ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly)
             .Where(p => Path.GetExtension(p).Equals(extension, StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal);
@@ -38,7 +25,7 @@ static class Files
     {
         if (File.GetAttributes(from).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidOperationException($"Linked input unsupported: {from}");
-        Folder(to);
+        Directory.CreateDirectory(to);
         foreach (var item in new DirectoryInfo(from).EnumerateFileSystemInfos())
         {
             if (Excluded.Contains(item.Name)) continue;
@@ -51,7 +38,8 @@ static class Files
     }
 
     public static JsonObject ParseObject(string text) => JsonNode.Parse(text, documentOptions: new JsonDocumentOptions
-        { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!.AsObject();
+        { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true }) as JsonObject
+        ?? throw new InvalidDataException("Expected a JSON object");
     public static JsonObject ReadObject(string path) => ParseObject(File.ReadAllText(path));
 }
 
@@ -138,13 +126,13 @@ sealed class Workspace : IDisposable
         path = Path.GetFullPath(path);
         if (!Path.GetExtension(path).Equals(".nupkg", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
             throw new InvalidOperationException("Expected a local template nupkg");
-        var copy = Path.Combine(Files.Folder(Path.Combine(Root, "input")), Path.GetFileName(path));
+        var copy = Path.Combine(Directory.CreateDirectory(Path.Combine(Root, "input")).FullName, Path.GetFileName(path));
         File.Copy(path, copy);
         using var stream = File.OpenRead(copy);
         return (copy, Convert.ToHexStringLower(SHA256.HashData(stream)));
     }
 
-    public static JsonObject ReadManifest(string package)
+    public static IReadOnlySet<string> ReadRequiredInputs(string package)
     {
         using var zip = ZipFile.OpenRead(package);
         List<JsonObject> matches = [];
@@ -162,20 +150,24 @@ sealed class Workspace : IDisposable
         var result = matches[0];
         foreach (var (key, message) in new[] { ("postActions", "Template post-actions are unsupported"), ("additionalConfigFiles", "Split template configuration is unsupported") })
             if (result[key] is not null and not JsonArray { Count: 0 }) throw new InvalidOperationException(message);
+        HashSet<string> required = new(StringComparer.Ordinal);
         var symbols = result["symbols"]?.AsObject() ?? new JsonObject();
-        foreach (var (key, _) in symbols)
-            if (Required(symbols, key) && key is not ("description" or "packageTags" or "targetFramework" or "sdkVersion"))
+        foreach (var (key, symbol) in symbols)
+        {
+            if (symbol?["isRequired"]?.GetValue<bool>() != true) continue;
+            if (key is not ("description" or "packageTags" or "targetFramework" or "sdkVersion"))
                 throw new InvalidOperationException($"Unsupported required template input: {key}");
-        return symbols;
+            required.Add(key);
+        }
+        return required;
     }
-
-    public static bool Required(JsonObject symbols, string key) => symbols[key]?["isRequired"]?.GetValue<bool>() == true;
 
     public void Install(string package) => Dotnet(Root, "new", "install", package, "--debug:custom-hive", Hive);
 
     public string Generate(string name, string? framework, string? description, string? tags)
     {
-        var output = Files.Folder(Path.Combine(Root, Guid.NewGuid().ToString("N")));
+        var output = Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(output);
         List<string> args = ["new", "pod-nuget-repo", "--debug:custom-hive", Hive, "--no-update-check", "-n", name, "-o", output];
         foreach (var (key, value) in new[] { ("targetFramework", framework), ("sdkVersion", sdkVersion), ("description", description), ("packageTags", tags) })
             if (!string.IsNullOrEmpty(value)) args.AddRange(["--" + key, value]);

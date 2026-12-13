@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.Build.NoTargets">
 	<PropertyGroup>
 		<TargetFramework>net11.0</TargetFramework>
 		<IsPackable>true</IsPackable>
@@ -12,19 +12,10 @@
 		<Description>Custom templates for PodNet packages</Description>
 		<PackageTags>template, project, solution, item, ProjectTemplate, ItemTemplate, PodNet, awesome</PackageTags>
 
-		<GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-		<ImplicitUsings>disable</ImplicitUsings>
-
-		<IncludeContentInPack>true</IncludeContentInPack>
-		<IncludeBuildOutput>false</IncludeBuildOutput>
-		<IncludeSymbols>false</IncludeSymbols>
-		<IncludeSource>false</IncludeSource>
 		<ContentTargetFolders>content</ContentTargetFolders>
 		<EnableDefaultItems>false</EnableDefaultItems>
 		<NoDefaultExcludes>true</NoDefaultExcludes>
 		<SuppressDependenciesWhenPacking>true</SuppressDependenciesWhenPacking>
-
-		<NoWarn>$(NoWarn);CS8021;CS2008</NoWarn>
 	</PropertyGroup>
 
 	<ItemGroup>

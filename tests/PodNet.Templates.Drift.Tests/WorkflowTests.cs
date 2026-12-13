@@ -5,8 +5,8 @@ public sealed class WorkflowTests
 {
     static List<Workflow.Call> Extract(string yaml)
     {
-        using var workspace = new Workspace("podnet-yaml-", null);
-        var folder = Files.Folder(Path.Combine(workspace.Root, ".github", "workflows"));
+        using var workspace = new Workspace("podnet-yaml-");
+        var folder = Directory.CreateDirectory(Path.Combine(workspace.Root, ".github", "workflows")).FullName;
         File.WriteAllText(Path.Combine(folder, "publish.yml"), yaml);
         return Workflow.Extract(workspace.Root);
     }

@@ -3,7 +3,7 @@ using YamlDotNet.RepresentationModel;
 
 static class Workflow
 {
-    public sealed record Call(string Ref, Dictionary<string, string> Permissions, string Trigger, string? Username, string Stages);
+    public sealed record Call(string Ref, IReadOnlyDictionary<string, string> Permissions, string Trigger, string? Username, string Stages);
     static readonly string[] Pipeline = "checkout setup test pack integration archive publish release".Split(' ');
     static Exception Unsupported(string message) => new InvalidDataException(message);
 
@@ -12,8 +12,11 @@ static class Workflow
         if (node is not YamlMappingNode map) throw Unsupported("expected YAML mapping");
         var result = new Dictionary<string, YamlNode>(StringComparer.Ordinal);
         foreach (var (key, value) in map.Children)
-            if (Scalar(key) is var name && (name == "<<" || !result.TryAdd(name, value)))
+        {
+            var name = Scalar(key);
+            if (name == "<<" || !result.TryAdd(name, value))
                 throw Unsupported("duplicate keys or merge keys unsupported");
+        }
         return result;
     }
 
@@ -135,7 +138,8 @@ static class Workflow
                 var stages = inputs.TryGetValue("stages", out var flags) ? StageFlags(Scalar(flags)) : Pipeline;
                 if (!stages.Contains("publish")) continue;
                 if (actionRef.Length != 2 || actionRef[1].Length == 0 ||
-                    new[] { job, step }.Any(s => s.ContainsKey("if") || s.ContainsKey("continue-on-error")) ||
+                    job.ContainsKey("if") || step.ContainsKey("if") ||
+                    job.ContainsKey("continue-on-error") || step.ContainsKey("continue-on-error") ||
                     job.ContainsKey("strategy") || job.ContainsKey("needs")) throw Unsupported("conditional or indirect action execution unsupported");
                 var env = OptionalMap(doc, "env");
                 foreach (var scope in new[] { job, step })

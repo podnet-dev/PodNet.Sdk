@@ -2,6 +2,8 @@
 #:property PublishAot=false
 #:property PublishTrimmed=false
 #:package NuGet.Versioning@8.0.0
+#:package System.CommandLine@2.0.0
+using System.CommandLine;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Compression;
@@ -11,133 +13,152 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using NuGet.Versioning;
+using static Release;
 
-return await Release.MainAsync(args);
+var tag = new Argument<ReleaseTag>("tag")
+{
+    CustomParser = result =>
+    {
+        if (result.Tokens is [var token] && ReleaseTag.Parse(token.Value) is { } value) return value;
+        result.AddError("Use a canonical vMAJOR.MINOR.PATCH[-prerelease] tag (no build metadata).");
+        return null!;
+    },
+};
+var directory = new Argument<DirectoryInfo>("archive-directory");
+var root = new RootCommand("Stage, verify, or publish a PodNet release archive.");
+root.Directives.Clear();
+Add("stage", "Pack the checked-out release tag.", (version, path) => { Stage(version, path); return Task.CompletedTask; });
+Add("verify", "Verify a release archive and its prerequisites.", (version, path) => CheckArchive(FromGit(version), path));
+Add("publish", "Publish or recover from the original archive.", Publish);
+var selfTest = new Command("self-test", "Run checks without packing or publishing.");
+selfTest.SetAction(_ => SelfTest());
+root.Subcommands.Add(selfTest);
+try { return await root.Parse(args, new() { ResponseFileTokenReplacer = null }).InvokeAsync(new() { EnableDefaultExceptionHandler = false }); }
+catch (Exception ex) { Console.Error.WriteLine($"Release: {ex.Message}"); return 1; }
+
+void Add(string name, string description, Func<ReleaseTag, string, Task> action)
+{
+    var command = new Command(name, description) { Arguments = { tag, directory } };
+    command.SetAction(result => action(result.GetRequiredValue(tag), result.GetRequiredValue(directory).FullName));
+    root.Subcommands.Add(command);
+}
 
 static class Release
 {
-    const string Sdk = "PodNet.Sdk", Drift = "PodNet.Templates.Drift", Templates = "PodNet.Templates";
     const string Repo = "podnet-dev/PodNet.Sdk";
     const string TemplateRoot = "content/GitHub-NuGet-Repo/PodNet.ProjectTemplate/";
-    const string SdkPinFile = TemplateRoot + "global.json", ToolPinFile = TemplateRoot + ".config/dotnet-tools.json";
-    const string PublicFeed = "https://api.nuget.org/v3/index.json";
+    const string NuGet = "https://api.nuget.org", PublicFeed = NuGet + "/v3/index.json";
     const string Manifest = "manifest.json";
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30), MaxResponseContentBufferSize = 64 * 1024 * 1024 };
-    record Pin(string Id, NuGetVersion Version)
+    static readonly Package Sdk = new("PodNet.Sdk", TemplateRoot + "global.json");
+    static readonly Package Drift = new("PodNet.Templates.Drift", TemplateRoot + ".config/dotnet-tools.json");
+    static readonly Package Templates = new("PodNet.Templates");
+    static readonly string[] SdkFiles = ["Sdk.props", "Sdk.targets"];
+    internal sealed record Package(string Id, string? PinFile = null);
+    internal sealed record Pin(Package Package, NuGetVersion Version)
     {
         public string Text => Version.ToNormalizedString();
+        public string File => $"{Package.Id}.{Text}.nupkg";
     }
 
-    record Plan(string Tag, NuGetVersion Version, string Commit, Pin[] Pins)
+    internal sealed record ReleaseTag(NuGetVersion Version)
     {
         public string VersionText => Version.ToNormalizedString();
-        public bool Ships(Pin pin) => pin.Text == VersionText;
-        public IEnumerable<string> Ids => Pins.Where(Ships).Select(pin => pin.Id).Append(Templates);
+        public string Text => $"v{VersionText}";
+        public static ReleaseTag? Parse(string text) => text.StartsWith('v') && ParseVersion(text[1..]) is { } version ? new(version) : null;
     }
 
-    record Archive(string Tag, string Commit, Asset[] Assets);
-    record Asset(string File, string Id, string Version, string Hash);
-
-    public static async Task<int> MainAsync(string[] args)
+    internal sealed record Plan(ReleaseTag Tag, string Commit, Pin[] Pins)
     {
-        try
-        {
-            if (args is ["self-test"]) { await SelfTest(); return 0; }
-            Require(args is ["stage" or "verify" or "publish", _, _],
-                "Usage: stage|verify|publish <tag> <archive-directory> | self-test");
-            if (args[0] == "stage")
-                Require(Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT") is null or "1",
-                    "Do not repack on a rerun. Use the original verified archive for manual recovery.");
-            var plan = FromGit(args[1]);
-            var stage = Path.GetFullPath(args[2]);
-            if (args[0] == "stage")
-            {
-                Stage(plan, stage);
-                var sdk = plan.Pins.Single(pin => pin.Id == Sdk);
-                if (Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is { Length: > 0 } output)
-                    File.AppendAllText(output, $"sdk_pin={sdk.Text}\nsdk_feed={(plan.Ships(sdk) ? stage : "")}\ntemplate_package={Path.Combine(stage, PackageFile(Templates, plan.VersionText))}\n");
-                return 0;
-            }
-
-            var assets = VerifyStage(plan, stage);
-            foreach (var asset in assets) await VerifyPublicVersion(asset);
-            foreach (var pin in plan.Pins.Where(pin => !plan.Ships(pin))) await ResolvePublic(pin);
-            if (args[0] == "verify") return 0;
-
-            var key = Environment.GetEnvironmentVariable("NUGET_API_KEY");
-            Require(!string.IsNullOrWhiteSpace(key), "Publish requires an authorized NUGET_API_KEY.");
-            await Deliver(plan, assets, EnsurePublic, ResolvePublic);
-            CheckedRun("gh", ["release", "create", plan.Tag, "--repo", Repo, "--verify-tag", "--title", plan.Tag,
-                "--notes", string.Join("\n", plan.Ids.Select(id => $"- {id} {plan.VersionText}")),
-                ..(plan.Version.IsPrerelease ? new[] { "--prerelease" } : []),
-                ..assets.Select(asset => CheckedPath(stage, asset)), Path.Combine(stage, Manifest)]);
-            return 0;
-
-            async Task EnsurePublic(Asset asset)
-            {
-                var path = CheckedPath(stage, asset);
-                var published = await Download(asset.Id, asset.Version);
-                if (published is null)
-                {
-                    Console.WriteLine($"Pushing {asset.Id}/{asset.Version}.");
-                    var result = Run("dotnet", ["nuget", "push", path, "--source", PublicFeed, "--api-key", key, "--no-symbols"]);
-                    Require(result.ExitStatus.ExitCode == 0, $"Push failed for {asset.Id}/{asset.Version} (exit {result.ExitStatus.ExitCode}). Use the original archive to recover.");
-                    // A successful push can take time to propagate to the public feed.
-                    for (var attempt = 0; attempt < 30 && published is null; attempt++)
-                    {
-                        if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(10));
-                        published = await Download(asset.Id, asset.Version);
-                    }
-                    Require(published is not null, $"{asset.Id}/{asset.Version} not yet visible. Resume with the original archive.");
-                }
-                using var local = File.OpenRead(CheckedPath(stage, asset));
-                using var remote = new MemoryStream(published);
-                Require(SamePayload(local, remote), $"Public {asset.Id}/{asset.Version} differs from the original archive. Stop; do not repack.");
-                Console.WriteLine($"Verified public {asset.Id}/{asset.Version}.");
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"Release: {ex.Message}");
-            return 1;
-        }
+        public bool Ships(Pin pin) => pin.Text == Tag.VersionText;
+        public IEnumerable<Pin> Packages => Pins.Where(Ships).Append(new(Templates, Tag.Version));
     }
 
-    static string PackageFile(string id, string version) => $"{id}.{version}.nupkg";
+    sealed record Archive(string Tag, string Commit, InventoryEntry[] Assets);
+    sealed record InventoryEntry(string File, string Id, string Version, string Hash);
+    internal sealed record Asset(Pin Pin, string Hash);
 
-    static void Stage(Plan plan, string stage)
+    internal static void Stage(ReleaseTag tag, string stage)
     {
+        Require(Environment.GetEnvironmentVariable("GITHUB_RUN_ATTEMPT") is null or "1",
+            "Do not repack on a rerun. Use the original verified archive for manual recovery.");
+        var plan = FromGit(tag);
         Require(Git("status", "--porcelain", "--untracked-files=all").Length == 0, "Pack from a clean checkout of the release tag.");
         Require(!Directory.Exists(stage) || !Directory.EnumerateFileSystemEntries(stage).Any(), "Stage directory must be empty.");
         Directory.CreateDirectory(stage);
-        List<Asset> assets = [];
-        foreach (var id in plan.Ids)
+        var inventory = plan.Packages.Select(pin =>
         {
+            var id = pin.Package.Id;
             Console.WriteLine(CheckedRun("dotnet", ["pack", $"src/{id}/{id}.csproj", "-c", "Release", "-o", stage,
-                $"-p:Version={plan.VersionText}", $"-p:RepositoryCommit={plan.Commit}", "-p:RepositoryType=git", "-p:ContinuousIntegrationBuild=true"]));
-            var file = PackageFile(id, plan.VersionText);
-            using var stream = File.OpenRead(Path.Combine(stage, file));
-            assets.Add(new(file, id, plan.VersionText, Convert.ToHexString(SHA256.HashData(stream))));
-        }
-        File.WriteAllText(Path.Combine(stage, Manifest), JsonSerializer.Serialize(new Archive(plan.Tag, plan.Commit, [.. assets])));
+                $"-p:Version={pin.Text}", $"-p:RepositoryCommit={plan.Commit}", "-p:RepositoryType=git", "-p:ContinuousIntegrationBuild=true"]));
+            using var stream = File.OpenRead(Path.Combine(stage, pin.File));
+            return new InventoryEntry(pin.File, id, pin.Text, Hash(stream));
+        }).ToArray();
+        File.WriteAllText(Path.Combine(stage, Manifest), JsonSerializer.Serialize(new Archive(tag.Text, plan.Commit, inventory)));
         VerifyStage(plan, stage);
+        if (Environment.GetEnvironmentVariable("GITHUB_OUTPUT") is not { Length: > 0 } output) return;
+        Require(!stage.Contains('\r') && !stage.Contains('\n'), "Cannot write a multiline stage path to GITHUB_OUTPUT.");
+        var sdk = plan.Pins.Single(pin => pin.Package == Sdk);
+        File.AppendAllText(output, $"sdk_pin={sdk.Text}\nsdk_feed={(plan.Ships(sdk) ? stage : "")}\ntemplate_package={Path.Combine(stage, inventory[^1].File)}\n");
     }
 
-    static NuGetVersion? Parse(string text) => NuGetVersion.TryParseStrict(text, out var version)
+    internal static async Task Publish(ReleaseTag tag, string stage)
+    {
+        var plan = FromGit(tag);
+        var assets = await CheckArchive(plan, stage);
+        var key = Environment.GetEnvironmentVariable("NUGET_API_KEY");
+        Require(!string.IsNullOrWhiteSpace(key), "Publish requires an authorized NUGET_API_KEY.");
+        await Deliver(assets, asset => EnsurePublic(stage, asset, key), ResolvePublic);
+        Require(VerifyStage(plan, stage).SequenceEqual(assets), "The archive changed during publication. Use the original archive to recover.");
+        var exit = Run("gh", ["release", "create", tag.Text, "--repo", Repo, "--verify-tag", "--title", tag.Text,
+            "--notes", string.Join("\n", assets.Select(asset => $"- {asset.Pin.Package.Id} {asset.Pin.Text}")),
+            ..(tag.Version.IsPrerelease ? new[] { "--prerelease" } : []),
+            ..assets.Select(asset => Path.Combine(stage, asset.Pin.File)), Path.Combine(stage, Manifest)]).ExitStatus.ExitCode;
+        Require(exit == 0, $"GitHub release creation failed (exit {exit}). If it exists, inspect its assets; otherwise recover using the original archive.");
+    }
+
+    internal static async Task<Asset[]> CheckArchive(Plan plan, string stage)
+    {
+        var assets = VerifyStage(plan, stage);
+        foreach (var asset in assets) await VerifyPublicVersion(asset.Pin);
+        foreach (var pin in plan.Pins.Where(pin => !plan.Ships(pin))) await ResolvePublic(pin);
+        return assets;
+    }
+
+    static async Task EnsurePublic(string stage, Asset asset, string key)
+    {
+        var label = $"{asset.Pin.Package.Id}/{asset.Pin.Text}";
+        var published = await Download(asset.Pin);
+        if (published is null)
+        {
+            Console.WriteLine($"Pushing {label}.");
+            using var file = OpenChecked(stage, asset);
+            var exit = Run("dotnet", ["nuget", "push", file.Name, "--source", PublicFeed, "--api-key", key, "--no-symbols"]).ExitStatus.ExitCode;
+            Require(exit == 0, $"Push failed for {label} (exit {exit}). Use the original archive to recover.");
+            // A successful push can take time to propagate to the public feed.
+            for (var attempt = 0; attempt < 30 && published is null; attempt++)
+            {
+                if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(10));
+                published = await Download(asset.Pin);
+            }
+            Require(published is not null, $"{label} not yet visible. Resume with the original archive.");
+        }
+        using var local = OpenChecked(stage, asset);
+        using var remote = new MemoryStream(published);
+        Require(SamePayload(local, remote), $"Public {label} differs from the original archive. Stop; do not repack.");
+        Console.WriteLine($"Verified public {label}.");
+    }
+
+    static NuGetVersion? ParseVersion(string text) => NuGetVersion.TryParseStrict(text, out var version)
         && !version.HasMetadata && (version.Major, version.Minor, version.Patch) != (0, 0, 0)
         && version.ToNormalizedString() == text ? version : null;
 
-    static NuGetVersion TagVersion(string tag) => (tag.StartsWith('v') ? Parse(tag[1..]) : null)
-        ?? throw new InvalidOperationException("Use a canonical vMAJOR.MINOR.PATCH[-prerelease] tag (no build metadata).");
-
-    static Pin ReadPin(Stream json, string id)
+    static Pin ReadPin(JsonDocument doc, Package package)
     {
-        using var doc = JsonDocument.Parse(json);
-        var key = id == Sdk ? Sdk : Drift.ToLowerInvariant();
-        var entries = Property(doc.RootElement, id == Sdk ? "msbuild-sdks" : "tools");
-        var entry = Property(entries, key);
-        var version = (id == Sdk ? entry : Property(entry, "version")).GetString();
-        return new(id, Parse(version ?? "") ?? throw new InvalidOperationException($"Invalid exact version pin for {id}."));
+        var version = (package == Sdk
+            ? Property(Property(doc.RootElement, "msbuild-sdks"), Sdk.Id)
+            : Property(Property(Property(doc.RootElement, "tools"), Drift.Id.ToLowerInvariant()), "version")).GetString();
+        return new(package, ParseVersion(version ?? "") ?? throw new InvalidOperationException($"Invalid exact version pin for {package.Id}."));
 
         static JsonElement Property(JsonElement value, string key)
         {
@@ -147,101 +168,103 @@ static class Release
         }
     }
 
-    static Plan MakePlan(string tag, string commit, Pin[] pins, IEnumerable<string> otherTags)
+    static Plan MakePlan(ReleaseTag tag, string commit, Pin[] pins, IEnumerable<string> otherTags)
     {
-        var version = TagVersion(tag);
         foreach (var pin in pins)
         {
-            var comparison = pin.Version.CompareTo(version);
-            Require(comparison <= 0, $"Template pins {pin.Id}/{pin.Text}, newer than release {tag}.");
-            Require(comparison != 0 || pin.Text == version.ToNormalizedString(), $"The tag and {pin.Id} pin use different casing for the same NuGet version.");
+            var comparison = pin.Version.CompareTo(tag.Version);
+            Require(comparison <= 0, $"Template pins {pin.Package.Id}/{pin.Text}, newer than release {tag.Text}.");
+            Require(comparison != 0 || pin.Text == tag.VersionText, $"The tag and {pin.Package.Id} pin use different casing for the same NuGet version.");
         }
         foreach (var other in otherTags)
-            if (other != tag && Parse(other[1..]) is { } previous)
-                Require(version.CompareTo(previous) > 0, $"{tag} must advance beyond release tag {other}.");
-        return new(tag, version, commit, pins);
+            if (other != tag.Text && ReleaseTag.Parse(other) is { } previous)
+                Require(tag.Version.CompareTo(previous.Version) > 0, $"{tag.Text} must advance beyond release tag {other}.");
+        return new(tag, commit, pins);
     }
 
-    static Plan FromGit(string tag)
+    internal static Plan FromGit(ReleaseTag tag)
     {
-        TagVersion(tag);
         Require(Git("rev-parse", "--show-prefix").Length == 0, "Run from the repository root.");
         Require(Git("rev-parse", "--is-shallow-repository") == "false", "Fetch full history and all repository tags.");
-        var commit = Git("rev-parse", $"refs/tags/{tag}^{{commit}}");
-        Require(Git("rev-parse", "HEAD") == commit, "HEAD must be the tagged commit.");
+        var commit = Git("rev-parse", "--verify", $"refs/tags/{tag.Text}^{{commit}}");
+        Require(Git("rev-parse", "--verify", "HEAD") == commit, "HEAD must be the tagged commit.");
         Require(Run("git", ["merge-base", "--is-ancestor", commit, "refs/remotes/origin/main"]).ExitStatus.ExitCode == 0,
             "The tagged commit must be on origin/main. Fetch main and tags before verifying or recovering a release.");
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")
             Require(Environment.GetEnvironmentVariable("GITHUB_REPOSITORY") == Repo
-                && Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/tags/" + tag
+                && Environment.GetEnvironmentVariable("GITHUB_REF") == "refs/tags/" + tag.Text
                 && Environment.GetEnvironmentVariable("GITHUB_SHA") == commit, "GitHub event does not match the checked-out tag and commit.");
 
-        return MakePlan(tag, commit, [GitPin(Sdk, SdkPinFile), GitPin(Drift, ToolPinFile)],
+        return MakePlan(tag, commit, [GitPin(Sdk), GitPin(Drift)],
             Git("tag", "--list", "v*").Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
-        Pin GitPin(string id, string path)
+        Pin GitPin(Package package)
         {
-            using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(Git("show", $"{commit}:src/{Templates}/{path}")));
-            return ReadPin(json, id);
+            using var json = JsonDocument.Parse(Git("show", $"{commit}:src/{Templates.Id}/{package.PinFile}"));
+            return ReadPin(json, package);
         }
     }
 
     static Asset[] VerifyStage(Plan plan, string stage)
     {
-        var archive = JsonSerializer.Deserialize<Archive>(File.ReadAllText(Path.Combine(stage, Manifest)));
-        Require(archive is not null && archive.Tag == plan.Tag && archive.Commit == plan.Commit, "Archive tag or commit differs from the plan.");
-        var assets = archive.Assets;
-        Require(assets.Select(a => a.Id).Order().SequenceEqual(plan.Ids.Order()), "Unexpected or duplicate staged package IDs.");
-        Require(Directory.EnumerateFileSystemEntries(stage).Select(Path.GetFileName).Order()
-            .SequenceEqual(assets.Select(a => a.File).Append(Manifest).Order()), "Staged files do not match the inventory.");
-        foreach (var asset in assets)
+        using var manifest = File.OpenRead(Path.Combine(stage, Manifest));
+        var archive = JsonSerializer.Deserialize<Archive>(manifest, new JsonSerializerOptions { AllowDuplicateProperties = false });
+        Require(archive?.Tag == plan.Tag.Text && archive.Commit == plan.Commit, "Archive tag or commit differs from the plan.");
+        var packages = plan.Packages.ToArray();
+        Require(archive.Assets?.Length == packages.Length, "Unexpected or duplicate staged package IDs.");
+        Require(Directory.EnumerateFileSystemEntries(stage).Select(Path.GetFileName).Order(StringComparer.Ordinal)
+            .SequenceEqual(packages.Select(pin => pin.File).Append(Manifest).Order(StringComparer.Ordinal)), "Staged files do not match the inventory.");
+        return packages.Select(pin =>
         {
-            Require(asset.Version == plan.VersionText && asset.File == PackageFile(asset.Id, asset.Version), "Staged filename or version differs from the plan.");
-            using var stream = File.OpenRead(CheckedPath(stage, asset));
-            VerifyPackage(plan, asset, stream);
-        }
-        return assets;
+            var matches = archive.Assets.Where(entry => entry?.Id == pin.Package.Id).ToArray();
+            Require(matches.Length == 1, "Unexpected or duplicate staged package IDs.");
+            var entry = matches[0];
+            Require(entry.Version == pin.Text && entry.File == pin.File, "Staged filename or version differs from the plan.");
+            var asset = new Asset(pin, entry.Hash);
+            using var stream = OpenChecked(stage, asset);
+            VerifyPackage(plan, pin, stream);
+            return asset;
+        }).ToArray();
     }
 
-    static string CheckedPath(string stage, Asset asset)
+    static FileStream OpenChecked(string stage, Asset asset)
     {
-        var path = Path.Combine(stage, asset.File);
-        using var file = File.OpenRead(path);
-        Require(string.Equals(Convert.ToHexString(SHA256.HashData(file)), asset.Hash, StringComparison.OrdinalIgnoreCase), $"Hash mismatch: {asset.File}.");
-        return path;
+        var stream = File.OpenRead(Path.Combine(stage, asset.Pin.File));
+        try
+        {
+            Require(string.Equals(Hash(stream), asset.Hash, StringComparison.OrdinalIgnoreCase), $"Hash mismatch: {asset.Pin.File}.");
+            stream.Position = 0;
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
     }
 
-    static void VerifyPackage(Plan plan, Asset asset, Stream stream)
+    static string Hash(Stream stream) => Convert.ToHexString(SHA256.HashData(stream));
+
+    static void VerifyPackage(Plan plan, Pin package, Stream stream)
     {
         using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-        Require(zip.Entries.Select(e => e.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == zip.Entries.Count
-            && !zip.Entries.Any(e => e.FullName.Equals(".signature.p7s", StringComparison.OrdinalIgnoreCase)),
-            $"Staged {asset.File} has duplicate entries or a pre-existing signature.");
-        var spec = zip.Entries.Single(e => !e.FullName.Contains('/') && e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase));
+        var spec = ZipEntries(zip, allowSignature: false).Single(e => !e.FullName.Contains('/') && e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase));
         using var specStream = OpenMetadata(spec);
         using var reader = XmlReader.Create(specStream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = 1024 * 1024 });
         var root = XDocument.Load(reader).Root!;
         var ns = root.Name.Namespace;
         Require(root.Name == ns + "package", "Invalid nuspec root.");
         var metadata = root.Elements(ns + "metadata").Single();
-        Require(metadata.Elements(ns + "id").Single().Value == asset.Id
-            && metadata.Elements(ns + "version").Single().Value == plan.VersionText
+        Require(metadata.Elements(ns + "id").Single().Value == package.Package.Id
+            && metadata.Elements(ns + "version").Single().Value == package.Text
             && (string?)metadata.Elements(ns + "repository").Single().Attribute("commit") == plan.Commit,
-            $"Nuspec ID, version or repository commit mismatch in {asset.File}.");
-        if (asset.Id == Templates)
-        {
+            $"Nuspec ID, version or repository commit mismatch in {package.File}.");
+        if (package.Package == Templates)
             foreach (var pin in plan.Pins)
             {
-                var path = "content/" + (pin.Id == Sdk ? SdkPinFile : ToolPinFile);
-                using var json = OpenMetadata(zip.GetEntry(path) ?? throw new InvalidOperationException($"Missing packed {path}."));
-                Require(ReadPin(json, pin.Id).Text == pin.Text, $"Packed {pin.Id} pin differs from the tagged source.");
+                var path = "content/" + pin.Package.PinFile;
+                using var metadataStream = OpenMetadata(zip.GetEntry(path) ?? throw new InvalidOperationException($"Missing packed {path}."));
+                using var json = JsonDocument.Parse(metadataStream);
+                Require(ReadPin(json, pin.Package).Text == pin.Text, $"Packed {pin.Package.Id} pin differs from the tagged source.");
             }
-        }
-        else if (asset.Id == Sdk)
-        {
-            Require(zip.GetEntry("Sdk/Sdk.props") is not null && zip.GetEntry("Sdk/Sdk.targets") is not null,
-                "Staged SDK is missing Sdk.props or Sdk.targets.");
-        }
+        else if (package.Package == Sdk)
+            Require(SdkFiles.All(name => zip.GetEntry("Sdk/" + name) is not null), "Staged SDK is missing Sdk.props or Sdk.targets.");
         else Require(zip.Entries.Any(e => e.FullName.StartsWith("tools/", StringComparison.Ordinal)
             && e.Name == "DotnetToolSettings.xml"), "Staged drift tool is missing DotnetToolSettings.xml.");
     }
@@ -252,18 +275,19 @@ static class Release
         return entry.Open();
     }
 
-    static async Task Deliver(Plan plan, Asset[] assets, Func<Asset, Task> ensurePublic, Func<Pin, Task> resolve)
+    static async Task Deliver(Asset[] assets, Func<Asset, Task> ensurePublic, Func<Pin, Task> resolve)
     {
-        foreach (var pin in plan.Pins.Where(plan.Ships)) await ensurePublic(assets.Single(asset => asset.Id == pin.Id));
-        foreach (var pin in plan.Pins.Where(plan.Ships)) await resolve(pin);
-        await ensurePublic(assets.Single(a => a.Id == Templates));
+        var prerequisites = assets.Where(asset => asset.Pin.Package != Templates).ToArray();
+        foreach (var asset in prerequisites) await ensurePublic(asset);
+        foreach (var asset in prerequisites) await resolve(asset.Pin);
+        await ensurePublic(assets.Single(asset => asset.Pin.Package == Templates));
     }
 
-    static async Task<byte[]?> Download(string id, string version)
+    static Task<byte[]?> Download(Pin pin) => ReadPublic($"{pin.Package.Id}/{pin.Text}/{pin.File}".ToLowerInvariant());
+
+    static async Task<byte[]?> ReadPublic(string path)
     {
-        var i = id.ToLowerInvariant();
-        var v = version.ToLowerInvariant();
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.nuget.org/v3-flatcontainer/{i}/{v}/{i}.{v}.nupkg");
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{NuGet}/v3-flatcontainer/{path}");
         request.Headers.CacheControl = new() { NoCache = true };
         using var response = await Http.SendAsync(request);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
@@ -271,22 +295,16 @@ static class Release
         return await response.Content.ReadAsByteArrayAsync();
     }
 
-    static async Task VerifyPublicVersion(Asset asset)
+    static async Task VerifyPublicVersion(Pin pin)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get,
-            $"https://api.nuget.org/v3-flatcontainer/{asset.Id.ToLowerInvariant()}/index.json");
-        request.Headers.CacheControl = new() { NoCache = true };
-        using var response = await Http.SendAsync(request);
-        if (response.StatusCode == HttpStatusCode.NotFound) return;
-        response.EnsureSuccessStatusCode();
-        using var index = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
-        var version = Parse(asset.Version)!;
+        if (await ReadPublic($"{pin.Package.Id.ToLowerInvariant()}/index.json") is not { } content) return;
+        using var index = JsonDocument.Parse(content);
         foreach (var entry in index.RootElement.GetProperty("versions").EnumerateArray())
         {
             var published = entry.GetString()!;
-            if (published.Equals(asset.Version, StringComparison.OrdinalIgnoreCase)) continue;
-            var previous = Parse(published) ?? throw new InvalidOperationException($"Cannot compare published {asset.Id}/{published}.");
-            Require(version.CompareTo(previous) > 0, $"{asset.Id}/{asset.Version} must advance beyond public version {published}.");
+            if (published.Equals(pin.Text, StringComparison.OrdinalIgnoreCase)) continue;
+            var previous = ParseVersion(published) ?? throw new InvalidOperationException($"Cannot compare published {pin.Package.Id}/{published}.");
+            Require(pin.Version.CompareTo(previous) > 0, $"{pin.Package.Id}/{pin.Text} must advance beyond public version {published}.");
         }
     }
 
@@ -301,42 +319,36 @@ static class Release
         static Dictionary<string, string> Payload(Stream stream, bool allowSignature)
         {
             using var zip = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
-            var entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var signature = false;
-            foreach (var entry in zip.Entries)
+            return ZipEntries(zip, allowSignature).ToDictionary(entry => entry.FullName, entry =>
             {
-                if (entry.FullName.Equals(".signature.p7s", StringComparison.OrdinalIgnoreCase))
-                {
-                    Require(allowSignature && !signature && entry.FullName == ".signature.p7s", "Unexpected ZIP signature entry.");
-                    signature = true;
-                    continue;
-                }
                 using var content = entry.Open();
-                entries.Add(entry.FullName, entry.FullName + "\n" + Convert.ToHexString(SHA256.HashData(content)));
-            }
-            return entries;
+                return Hash(content);
+            }, StringComparer.Ordinal);
         }
+    }
+
+    static IEnumerable<ZipArchiveEntry> ZipEntries(ZipArchive zip, bool allowSignature)
+    {
+        Require(zip.Entries.Select(entry => entry.FullName).Distinct(StringComparer.OrdinalIgnoreCase).Count() == zip.Entries.Count,
+            "Unexpected duplicate ZIP entries.");
+        var signature = zip.Entries.SingleOrDefault(entry => entry.FullName.Equals(".signature.p7s", StringComparison.OrdinalIgnoreCase));
+        Require(signature is null || (allowSignature && signature.FullName == ".signature.p7s"), "Unexpected ZIP signature entry.");
+        return zip.Entries.Where(entry => entry != signature);
     }
 
     static async Task ResolvePublic(Pin pin)
     {
-        var published = await Download(pin.Id, pin.Text)
-            ?? throw new InvalidOperationException($"Pinned {pin.Id}/{pin.Text} is not available on NuGet.org.");
+        var id = pin.Package.Id;
+        var published = await Download(pin) ?? throw new InvalidOperationException($"Pinned {id}/{pin.Text} is not available on NuGet.org.");
         var scratch = Directory.CreateTempSubdirectory("podnet-release-probe-");
         try
         {
             var cache = Path.Combine(scratch.FullName, "packages");
             var config = Path.Combine(scratch.FullName, "NuGet.Config");
-            File.WriteAllText(config, $"""
-                <configuration>
-                  <packageSources><clear /><add key="nuget.org" value="{PublicFeed}" /></packageSources>
-                  <fallbackPackageFolders><clear /></fallbackPackageFolders>
-                </configuration>
-                """);
-            Dictionary<string, string?> env = new()
+            File.WriteAllText(config, $"<configuration><packageSources><clear /><add key=\"nuget.org\" value=\"{PublicFeed}\" /></packageSources><fallbackPackageFolders><clear /></fallbackPackageFolders></configuration>");
+            var env = new Dictionary<string, string?>
             {
                 ["DOTNET_CLI_HOME"] = Path.Combine(scratch.FullName, "home"),
-                ["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false",
                 ["DOTNET_GENERATE_ASPNET_CERTIFICATE"] = "false",
                 ["DOTNET_NOLOGO"] = "true",
                 ["MSBUILDDISABLENODEREUSE"] = "1",
@@ -349,31 +361,23 @@ static class Release
             File.WriteAllText(Path.Combine(scratch.FullName, "global.json"), JsonSerializer.Serialize(new Dictionary<string, object>
             {
                 ["sdk"] = new { version = CheckedRun("dotnet", ["--version"]), rollForward = "disable" },
-                ["msbuild-sdks"] = new Dictionary<string, string> { [Sdk] = pin.Text },
+                ["msbuild-sdks"] = pin.Package == Sdk ? new Dictionary<string, string> { [id] = pin.Text } : new(),
             }));
-            if (pin.Id == Drift)
-            {
-                CheckedRun("dotnet", ["tool", "install", Drift, "--version", $"[{pin.Text}]", "--configfile", config,
+            if (pin.Package == Drift)
+                CheckedRun("dotnet", ["tool", "install", id, "--version", $"[{pin.Text}]", "--configfile", config,
                     "--tool-path", Path.Combine(scratch.FullName, "tools")], scratch.FullName, env);
-                Console.WriteLine($"Fresh tool installation verified for public {Drift}/{pin.Text}.");
-                return;
+            else
+            {
+                File.WriteAllText(Path.Combine(scratch.FullName, "Probe.proj"),
+                    new XElement("Project", SdkFiles.Select(name => new XElement("Import", new XAttribute("Project", name), new XAttribute("Sdk", id)))).ToString());
+                CheckedRun("dotnet", ["msbuild", "Probe.proj", "-nologo", "-preprocess:expanded.xml"], scratch.FullName, env);
+                var home = Path.Combine(cache, id.ToLowerInvariant(), pin.Text.ToLowerInvariant());
+                Require(File.ReadAllBytes(Path.Combine(home, pin.File.ToLowerInvariant())).AsSpan().SequenceEqual(published),
+                    "Freshly resolved SDK did not match the public nupkg.");
+                var imports = File.ReadLines(Path.Combine(scratch.FullName, "expanded.xml")).Select(line => line.Trim()).ToHashSet(StringComparer.Ordinal);
+                Require(SdkFiles.All(name => imports.Contains(Path.Combine(home, "Sdk", name))), "MSBuild did not import the exact SDK from the fresh package cache.");
             }
-            File.WriteAllText(Path.Combine(scratch.FullName, "Probe.proj"), $"""
-                <Project>
-                  <Import Project="Sdk.props" Sdk="{Sdk}" />
-                  <Import Project="Sdk.targets" Sdk="{Sdk}" />
-                </Project>
-                """);
-            CheckedRun("dotnet", ["msbuild", "Probe.proj", "-nologo", "-preprocess:expanded.xml"], scratch.FullName, env);
-            var id = Sdk.ToLowerInvariant();
-            var version = pin.Text.ToLowerInvariant();
-            var home = Path.Combine(cache, id, version);
-            var installed = File.ReadAllBytes(Path.Combine(home, $"{id}.{version}.nupkg"));
-            Require(installed.AsSpan().SequenceEqual(published), "Freshly resolved SDK did not match the public nupkg.");
-            var imports = File.ReadAllLines(Path.Combine(scratch.FullName, "expanded.xml")).Select(line => line.Trim());
-            Require(new[] { "Sdk.props", "Sdk.targets" }.All(name => imports.Contains(Path.Combine(home, "Sdk", name), StringComparer.Ordinal)),
-                "MSBuild did not import the exact SDK from the fresh package cache.");
-            Console.WriteLine($"Fresh MSBuild resolution verified for public {Sdk}/{pin.Text}.");
+            Console.WriteLine($"Fresh resolution verified for public {id}/{pin.Text}.");
         }
         finally { scratch.Delete(recursive: true); }
     }
@@ -383,54 +387,49 @@ static class Release
     static string CheckedRun(string exe, string[] args, string? cwd = null, Dictionary<string, string?>? env = null)
     {
         var result = Run(exe, args, cwd, env);
-        Require(result.ExitStatus.ExitCode == 0, $"{exe} {args[0]} failed: {result.StandardError.Trim()}\n{result.StandardOutput.Trim()}");
+        Require(result.ExitStatus.ExitCode == 0, $"{exe} {args[0]} failed (exit {result.ExitStatus.ExitCode}): {result.StandardError.Trim()}\n{result.StandardOutput.Trim()}");
         return result.StandardOutput.Trim();
     }
 
     static ProcessTextOutput Run(string exe, string[] args, string? cwd = null, Dictionary<string, string?>? env = null)
     {
-        var info = new ProcessStartInfo(exe, args)
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        if (cwd is not null) info.WorkingDirectory = cwd;
+        var info = new ProcessStartInfo(exe, args) { WorkingDirectory = cwd ?? "", RedirectStandardOutput = true, RedirectStandardError = true };
+        if (env is not null) foreach (var (name, value) in env) info.Environment[name] = value;
         // The login key is passed only to dotnet nuget push, never inherited by the SDK probe.
         info.Environment.Remove("NUGET_API_KEY");
-        if (exe != "gh") info.Environment.Remove("GH_TOKEN");
-        if (env is not null) foreach (var (name, value) in env) info.Environment[name] = value;
+        if (exe != "gh")
+            foreach (var name in new[] { "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN" }) info.Environment.Remove(name);
+        if (exe == "dotnet") info.Environment["DOTNET_ADD_GLOBAL_TOOLS_TO_PATH"] = "false";
         return Process.RunAndCaptureText(info);
     }
 
-    static void Require([DoesNotReturnIf(false)] bool condition, string message)
-    {
-        if (!condition) throw new InvalidOperationException(message);
-    }
+    static void Require([DoesNotReturnIf(false)] bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
 
-    static async Task SelfTest()
+    internal static async Task SelfTest()
     {
-        Require(Git("rev-parse", "--is-inside-work-tree") == "true", "Run self-test in a Git checkout.");
-        const string tag = "v1.3.0-preview.10";
+        var tag = ReleaseTag.Parse("v1.3.0-preview.10")!;
         const string commit = "test-commit";
-        var equal = MakePlan(tag, commit, [new(Sdk, TagVersion(tag)), new(Drift, TagVersion(tag))], ["v1.2.2", "v1.3.0-preview.2"]);
-        var older = TagVersion("v1.3.0-preview.2");
-        Pin Old(string id) => new(id, older);
-        var templatesOnly = MakePlan(tag, commit, [Old(Sdk), Old(Drift)], []);
-        Require(equal.Ids.SequenceEqual([Sdk, Drift, Templates]) && templatesOnly.Ids.SequenceEqual([Templates]), "Equal or older plan failed.");
-        Require(MakePlan(tag, commit, [equal.Pins[0], Old(Drift)], []).Ids.SequenceEqual([Sdk, Templates]), "SDK-only prerequisite plan failed.");
-        Require(MakePlan(tag, commit, [Old(Sdk), equal.Pins[1]], []).Ids.SequenceEqual([Drift, Templates]), "Drift-only prerequisite plan failed.");
-        foreach (var id in new[] { Sdk, Drift })
-            Reject(() => MakePlan(tag, commit, [new(id, TagVersion("v1.3.0"))], []), "newer than release");
+        var equal = MakePlan(tag, commit, [new(Sdk, tag.Version), new(Drift, tag.Version)], ["v1.2.2", "v1.3.0-preview.2"]);
+        var older = ParseVersion("1.3.0-preview.2")!;
+        var templatesOnly = MakePlan(tag, commit, [new(Sdk, older), new(Drift, older)], []);
+        foreach (var (plan, expected) in new (Plan, Package[])[] { (equal, [Sdk, Drift, Templates]), (templatesOnly, [Templates]),
+            (MakePlan(tag, commit, [equal.Pins[0], templatesOnly.Pins[1]], []), [Sdk, Templates]),
+            (MakePlan(tag, commit, [templatesOnly.Pins[0], equal.Pins[1]], []), [Drift, Templates]) })
+            Require(plan.Packages.Select(pin => pin.Package).SequenceEqual(expected), "Incorrect package plan.");
+        foreach (var package in new[] { Sdk, Drift })
+            Reject(() => MakePlan(tag, commit, [new(package, ParseVersion("1.3.0")!)], []), "newer than release");
         Reject(() => MakePlan(tag, commit, equal.Pins, ["v1.3.0"]), "must advance");
         foreach (var invalid in new[] { "v0.1.0-preview.02", "v0.1.0+build", "v0.1", "v0.1.0.0", "v00.1.0", "v0.0.0-preview.1", "V0.1.0", "v0.1.0 " })
-            Reject(() => TagVersion(invalid), "canonical");
-        Reject(() => MakePlan("v1.3.0-PREVIEW.10", commit, equal.Pins, []), "different casing");
+            Require(ReleaseTag.Parse(invalid) is null, $"Accepted invalid tag '{invalid}'.");
+        Reject(() => MakePlan(ReleaseTag.Parse("v1.3.0-PREVIEW.10")!, commit, equal.Pins, []), "different casing");
 
-        var assets = equal.Ids.Select(id => new Asset(PackageFile(id, equal.VersionText), id, equal.VersionText, "hash")).ToArray();
+        var assets = equal.Packages.Select(pin => new Asset(pin, "hash")).ToArray();
+        var templatePin = assets[^1].Pin;
         using var template = Fixture(equal);
-        VerifyPackage(equal, assets[^1], template);
-        Reject(() => { using var wrong = Fixture(equal with { Pins = [equal.Pins[0], Old(Drift)] }); VerifyPackage(equal, assets[^1], wrong); }, "Packed PodNet.Templates.Drift pin");
-        Reject(() => { using var wrong = Fixture(equal with { Commit = "wrong" }); VerifyPackage(equal, assets[^1], wrong); }, "repository commit mismatch");
+        VerifyPackage(equal, templatePin, template);
+        foreach (var (bad, error) in new[] { (templatesOnly, "Packed PodNet.Sdk pin"), (equal with { Commit = "wrong" }, "repository commit mismatch"),
+            (equal with { Pins = [equal.Pins[0], templatesOnly.Pins[1]] }, "Packed PodNet.Templates.Drift pin") })
+            Reject(() => { using var wrong = Fixture(bad); VerifyPackage(equal, templatePin, wrong); }, error);
         using var signed = Fixture(equal, signed: true);
         using var different = Fixture(templatesOnly, signed: true);
         Require(SamePayload(template, signed) && !SamePayload(template, different), "Public payload comparison failed.");
@@ -440,32 +439,37 @@ static class Release
         {
             using var content = Fixture(templatesOnly);
             var bytes = content.ToArray();
-            var file = $"{Templates}.{equal.VersionText}.nupkg";
-            var path = Path.Combine(scratch.FullName, file);
+            var path = Path.Combine(scratch.FullName, templatePin.File);
             File.WriteAllBytes(path, bytes);
-            var original = new Asset(file, Templates, equal.VersionText, Convert.ToHexString(SHA256.HashData(bytes)));
-            var inventory = new Archive(tag, commit, [original]);
-            var manifest = Path.Combine(scratch.FullName, Manifest);
-            File.WriteAllText(manifest, JsonSerializer.Serialize(inventory with { Commit = "wrong" }));
-            Reject(() => VerifyStage(templatesOnly, scratch.FullName), "Archive tag or commit");
-            File.WriteAllText(manifest, JsonSerializer.Serialize(inventory));
-            Require(VerifyStage(templatesOnly, scratch.FullName).Single() == original, "Staged archive failed verification.");
+            var original = new InventoryEntry(templatePin.File, Templates.Id, templatePin.Text, Convert.ToHexString(SHA256.HashData(bytes)));
+            var inventory = new Archive(tag.Text, commit, [original]);
+            void WriteManifest(Archive archive) => File.WriteAllText(Path.Combine(scratch.FullName, Manifest), JsonSerializer.Serialize(archive));
+            Asset[] VerifyFixture() => VerifyStage(templatesOnly, scratch.FullName);
+            foreach (var (bad, error) in new[]
+            {
+                (inventory with { Commit = "wrong" }, "Archive tag or commit"),
+                (inventory with { Assets = [original, original] }, "duplicate staged package IDs"),
+                (inventory with { Assets = [original with { File = "../" + original.File }] }, "Staged filename"),
+            }) { WriteManifest(bad); Reject(() => VerifyFixture(), error); }
+            WriteManifest(inventory);
+            Require(VerifyFixture().Single() == new Asset(templatePin, original.Hash), "Staged archive failed verification.");
             File.WriteAllBytes(path, [.. bytes, 0]);
-            Reject(() => VerifyStage(templatesOnly, scratch.FullName), "Hash mismatch");
+            Reject(() => VerifyFixture(), "Hash mismatch");
             File.WriteAllBytes(path, bytes);
             File.WriteAllBytes(Path.Combine(scratch.FullName, "unexpected.nupkg"), []);
-            Reject(() => VerifyStage(templatesOnly, scratch.FullName), "do not match the inventory");
+            Reject(() => VerifyFixture(), "do not match the inventory");
         }
         finally { scratch.Delete(recursive: true); }
 
-        var calls = new List<string>();
+        List<string> calls = [];
         Task Log(string call) { calls.Add(call); return Task.CompletedTask; }
-        try { await Deliver(equal, assets, asset => Log(asset.Id), _ => throw new InvalidOperationException("simulated probe failure")); }
+        Task Ensure(Asset asset) => Log(asset.Pin.Package.Id);
+        try { await Deliver(assets, Ensure, _ => throw new InvalidOperationException("simulated probe failure")); }
         catch (InvalidOperationException ex) when (ex.Message == "simulated probe failure") { }
-        Require(calls.SequenceEqual([Sdk, Drift]), "Templates must not ship if a prerequisite probe fails.");
+        Require(calls.SequenceEqual([Sdk.Id, Drift.Id]), "Templates must not ship if a prerequisite probe fails.");
         calls.Clear();
-        await Deliver(equal, assets, asset => Log(asset.Id), pin => Log("resolve " + pin.Id));
-        Require(calls.SequenceEqual([Sdk, Drift, "resolve " + Sdk, "resolve " + Drift, Templates]), "Publication order failed.");
+        await Deliver(assets, Ensure, pin => Log("resolve " + pin.Package.Id));
+        Require(calls.SequenceEqual([Sdk.Id, Drift.Id, "resolve " + Sdk.Id, "resolve " + Drift.Id, Templates.Id]), "Publication order failed.");
         Console.WriteLine("Self-test passed: independent pins, forward-only tags, archive integrity and prerequisites-first publication.");
 
         static MemoryStream Fixture(Plan plan, bool signed = false)
@@ -473,22 +477,13 @@ static class Release
             var buffer = new MemoryStream();
             using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
             {
-                Write("PodNet.Templates.nuspec", $"<package><metadata><id>{Templates}</id><version>{plan.VersionText}</version><repository commit=\"{plan.Commit}\" /></metadata></package>");
-                Write("content/" + SdkPinFile, $$"""
-                    {"msbuild-sdks":{"PodNet.Sdk":"{{plan.Pins[0].Text}}"} }
-                    """);
-                Write("content/" + ToolPinFile, $$"""
-                    {"tools":{"podnet.templates.drift":{"version":"{{plan.Pins[1].Text}}"} } }
-                    """);
+                Write("PodNet.Templates.nuspec", $"<package><metadata><id>{Templates.Id}</id><version>{plan.Tag.VersionText}</version><repository commit=\"{plan.Commit}\" /></metadata></package>");
+                Write("content/" + Sdk.PinFile, $$"""{"msbuild-sdks":{"PodNet.Sdk":"{{plan.Pins[0].Text}}"} }""");
+                Write("content/" + Drift.PinFile, $$"""{"tools":{"podnet.templates.drift":{"version":"{{plan.Pins[1].Text}}"} } }""");
                 if (signed) Write(".signature.p7s", "signature fixture");
 
-                void Write(string path, string content)
-                {
-                    using var writer = new StreamWriter(zip.CreateEntry(path).Open());
-                    writer.Write(content);
-                }
+                void Write(string path, string content) { using var writer = new StreamWriter(zip.CreateEntry(path).Open()); writer.Write(content); }
             }
-            buffer.Position = 0;
             return buffer;
         }
 

@@ -1,21 +1,68 @@
+using System.CommandLine;
+using System.CommandLine.Help;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
+var repoPath = ValueOption("--repo-path", "Repository to assess.", required: true);
+var templatePackage = ValueOption("--template-package", "Local template .nupkg to use as the baseline.", required: true);
+var sdkFeed = ValueOption("--sdk-feed", "Local feed directory for PodNet.Sdk.");
+var primaryProject = ValueOption("--primary-project", "Primary .csproj path, relative to or inside the repository.");
+var sdkVersion = ValueOption("--sdk-version", "Override the baseline template's .NET SDK version.");
+var command = new RootCommand("Compare a repository against a generated PodNet template.");
+command.Options.Remove(command.Options.OfType<VersionOption>().Single());
+command.Directives.Clear();
+command.Options.Add(repoPath);
+command.Options.Add(templatePackage);
+command.Options.Add(sdkFeed);
+command.Options.Add(primaryProject);
+command.Options.Add(sdkVersion);
+
+var parsed = command.Parse(args, new ParserConfiguration { ResponseFileTokenReplacer = null });
+if (parsed.Errors.Count != 0)
+    return Report(new DriftResult { Reason = string.Join(" ", parsed.Errors.Select(error => error.Message)) });
+// The built-in help action suppresses parse errors, so allow it only on its own.
+if (parsed.Action is HelpAction)
+    return args.Length == 1 ? parsed.Invoke() : Report(new DriftResult { Reason = "Use --help on its own." });
+
 var result = new DriftResult();
 try
 {
-    var options = new Options(args, "--repo-path", "--template-package", "--sdk-feed", "--primary-project", "--sdk-version");
-    var repo = Path.GetFullPath(options.Require("--repo-path"));
-    var templatePackage = options.Require("--template-package");
-    var sdkVersion = options["--sdk-version"];
+    Detect(result, parsed.GetRequiredValue(repoPath), parsed.GetRequiredValue(templatePackage),
+        parsed.GetValue(sdkFeed), parsed.GetValue(primaryProject), parsed.GetValue(sdkVersion));
+}
+catch (Exception ex) { result.Reason = ex.Message; }
+return Report(result);
+
+static Option<string> ValueOption(string name, string description, bool required = false)
+{
+    var option = new Option<string>(name) { Description = description, Required = required, Arity = ArgumentArity.ExactlyOne };
+    option.Validators.Add(value =>
+    {
+        if (value.IdentifierTokenCount > 1)
+            value.AddError($"Option '{name}' may only be specified once.");
+        if (value.Tokens.Any(token => string.IsNullOrWhiteSpace(token.Value) || token.Value.StartsWith("--", StringComparison.Ordinal)))
+            value.AddError($"Option '{name}' requires a non-blank value that does not start with '--'.");
+    });
+    return option;
+}
+
+static int Report(DriftResult result)
+{
+    Console.WriteLine(JsonSerializer.Serialize(result, DriftResult.Json));
+    return result.Status switch { "clean" => 0, "drift" => 1, _ => 2 };
+}
+
+static void Detect(DriftResult result, string repoPath, string templatePackage, string? sdkFeed, string? primaryProject, string? sdkVersion)
+{
+    var repo = Path.GetFullPath(repoPath);
     using var workspace = new Workspace("podnet-templates-drift-", sdkVersion, repo);
     var (package, hash) = workspace.SnapshotPackage(templatePackage);
     result.TemplateSha256 = hash;
-    var symbols = Workspace.ReadManifest(package);
-    if (Workspace.Required(symbols, "sdkVersion") && sdkVersion == null)
+    var requiredInputs = Workspace.ReadRequiredInputs(package);
+    if (requiredInputs.Contains("sdkVersion") && sdkVersion == null)
         throw new InvalidOperationException("Template requires an explicit baseline --sdk-version");
-    workspace.ConfigureFeed(options["--sdk-feed"]);
+    workspace.ConfigureFeed(sdkFeed);
     var actual = Path.Combine(workspace.Root, "actual");
     Files.CopyTree(repo, actual);
     if (Directory.EnumerateFiles(actual, "*", SearchOption.AllDirectories).Any(p => Path.GetFileName(p).Equals("NuGet.Config", StringComparison.OrdinalIgnoreCase)))
@@ -43,13 +90,13 @@ try
 
     string primary;
     var confidence = "inferred";
-    if (options["--primary-project"] is string explicitProject)
+    if (primaryProject != null)
     {
-        var path = Path.GetFullPath(explicitProject, repo);
+        var path = Path.GetFullPath(primaryProject, repo);
         if (!Files.Inside(repo, path) || !Path.GetExtension(path).Equals(".csproj", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("--primary-project must name a csproj inside the repository");
         primary = Path.GetFullPath(Files.Relative(repo, path), actual);
-        if (!File.Exists(primary)) throw new FileNotFoundException("Primary project not found in copied repository", explicitProject);
+        if (!File.Exists(primary)) throw new FileNotFoundException("Primary project not found in copied repository", primaryProject);
         confidence = "explicit";
     }
     else
@@ -59,7 +106,7 @@ try
         if (projects.Length != 1) throw new InvalidOperationException("Ambiguous or missing primary project; specify --primary-project");
         primary = projects[0];
     }
-    result.Inference["primary"] = new { value = Files.Relative(actual, primary), confidence };
+    result.Inference.Primary = new(Files.Relative(actual, primary), confidence);
     var props = facts.Evaluate(actual, primary, "Release");
     var id = props["PackageId"].Length != 0 ? props["PackageId"] : props["MSBuildProjectName"];
     var name = id.StartsWith("PodNet.", StringComparison.Ordinal) ? id[7..] : id;
@@ -75,7 +122,7 @@ try
         if (pieces.Length == 2 && value.StartsWith(pieces[0], StringComparison.Ordinal) && value.EndsWith(pieces[1], StringComparison.Ordinal) &&
             value.Length >= pieces[0].Length + pieces[1].Length)
             return value.Substring(pieces[0].Length, value.Length - pieces[0].Length - pieces[1].Length);
-        if (!Workspace.Required(symbols, key))
+        if (!requiredInputs.Contains(key))
         {
             var defaults = workspace.Generate(name, null, key == "description" ? null : "DriftDescription", key == "packageTags" ? null : "DriftTag");
             if (value == facts.Evaluate(defaults, facts.GeneratedRoles(defaults).Library, "Release")[property]) return "";
@@ -85,13 +132,12 @@ try
 
     var description = Infer("description", "Description", "DriftDescription");
     var packageTags = Infer("packageTags", "PackageTags", "DriftTag");
-    result.Inference["inputs"] = new { name, description, packageTags, confidence = "evaluated" };
+    result.Inference.Inputs = new(name, description, packageTags, "evaluated");
     var members = facts.SolutionMembers(actual);
     var baselines = new Dictionary<string, (string Root, string Library, string Test, HashSet<string> Members)>(StringComparer.OrdinalIgnoreCase);
     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     var frameworks = new Dictionary<string, string[]>();
-    result.Inference["frameworks"] = frameworks;
-    string? lastBaseline = null;
+    result.Inference.Frameworks = frameworks;
     foreach (var config in new[] { "Debug", "Release" })
     {
         var outer = facts.Evaluate(actual, primary, config);
@@ -105,7 +151,6 @@ try
             var roles = facts.GeneratedRoles(root);
             baselines[baselineKey] = baseline = (root, roles.Library, roles.Test, facts.SolutionMembers(root));
         }
-        lastBaseline = baseline.Root;
         var generated = facts.Evaluate(baseline.Root, baseline.Library, config);
         if (!tfms.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(Facts.Frameworks(generated)) ||
             (outer["TargetFrameworks"].Length != 0) != (generated["TargetFrameworks"].Length != 0))
@@ -144,10 +189,6 @@ try
                 }
             }
         }
+        if (config == "Release") facts.CompareWorkflow(baseline.Root, actual);
     }
-    facts.CompareWorkflow(lastBaseline!, actual);
 }
-catch (Exception ex) { result.Reason = ex.Message; }
-if (result.Reason == null) result.Status = result.Deltas.Count == 0 ? "clean" : "drift";
-Console.WriteLine(JsonSerializer.Serialize(result, DriftResult.Json));
-return result.Status switch { "clean" => 0, "drift" => 1, _ => 2 };

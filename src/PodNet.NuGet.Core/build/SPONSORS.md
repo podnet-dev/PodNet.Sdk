@@ -1,1 +1,0 @@
-﻿See [How to Become a Sponsor](../../PodNet.Sdk/Sdk/SPONSORS.md).

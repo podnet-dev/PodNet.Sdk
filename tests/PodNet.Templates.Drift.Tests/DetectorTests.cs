@@ -25,7 +25,7 @@ public sealed class DetectorTests
         sdkVersion = Environment.GetEnvironmentVariable("PODNET_DRIFT_SDK_VERSION");
         workspace = new Workspace("podnet-probe-", sdkVersion);
         (package, hash) = workspace.SnapshotPackage(candidate);
-        Workspace.ReadManifest(package);
+        Workspace.ReadRequiredInputs(package);
         workspace.ConfigureFeed(feed);
         workspace.Install(package);
         Generate(Environment.GetEnvironmentVariable("PODNET_DRIFT_TARGET_FRAMEWORK"));
@@ -157,7 +157,7 @@ public sealed class DetectorTests
 
     string AddExtraLibrary(bool packable)
     {
-        var extra = Path.Combine(Files.Folder(Path.Combine(root, "src", "Extra")), "Extra.csproj");
+        var extra = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "src", "Extra")).FullName, "Extra.csproj");
         File.WriteAllText(extra, $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net9.0</TargetFramework><IsPackable>{(packable ? "true" : "false")}</IsPackable></PropertyGroup></Project>");
         return extra;
     }
@@ -260,7 +260,7 @@ static class DetectorProcess
 {
     public static JsonObject Check(Workspace workspace, int expectedCode, params string[] args)
     {
-        var (code, output, error) = workspace.Run(workspace.Root, [typeof(Workspace).Assembly.Location, .. args]);
+        var (code, output, error) = Run(workspace, args);
         var diagnostic = $"Detector exit {code}: {error}{output}";
         Assert.AreEqual(expectedCode, code, diagnostic);
         var report = JsonNode.Parse(output)!.AsObject();
@@ -271,6 +271,9 @@ static class DetectorProcess
         else Assert.IsFalse(string.IsNullOrEmpty((string?)report["reason"]), diagnostic);
         return report;
     }
+
+    public static (int ExitCode, string Output, string Error) Run(Workspace workspace, params string[] args) =>
+        workspace.Run(workspace.Root, [typeof(Workspace).Assembly.Location, .. args]);
 }
 
 [TestClass]
@@ -281,24 +284,57 @@ public sealed class DetectorContractTests
     {
         using var workspace = new Workspace("podnet-cli-");
         var report = DetectorProcess.Check(workspace, 2);
-        StringAssert.Contains((string?)report["reason"], "Missing required option: --repo-path");
+        StringAssert.Contains((string?)report["reason"], "--repo-path");
+        StringAssert.Contains((string?)report["reason"], "--template-package");
+        Assert.IsNull(report["templateSha256"]);
+        Assert.HasCount(0, report["inference"]!.AsObject());
+    }
+
+    [TestMethod]
+    [DataRow("--template-package", new[] { "--repo-path", "repo" })]
+    [DataRow("--unknown", new[] { "--repo-path", "repo", "--template-package", "example.nupkg", "--unknown", "path" })]
+    [DataRow("--sdk-version", new[] { "--repo-path=repo", "--template-package=example.nupkg", "--sdk-version" })]
+    [DataRow("--sdk-feed", new[] { "--repo-path=repo", "--template-package=example.nupkg", "--sdk-feed", "--primary-project" })]
+    [DataRow("--sdk-feed", new[] { "--repo-path=repo", "--template-package=example.nupkg", "--sdk-feed=one", "--sdk-feed=two" })]
+    [DataRow("--repo-path", new[] { "--repo-path", " ", "--template-package=example.nupkg" })]
+    [DataRow("--repo-path", new[] { "--repo-path", "", "--template-package=example.nupkg" })]
+    [DataRow("--sdk-feed", new[] { "--repo-path=repo", "--template-package=example.nupkg", "--sdk-feed", "--unknown" })]
+    [DataRow("--version", new[] { "--version" })]
+    [DataRow("--help", new[] { "--help", "--unknown" })]
+    public void InvalidArgumentsProduceUnableJson(string reason, string[] args)
+    {
+        using var workspace = new Workspace("podnet-cli-");
+        var report = DetectorProcess.Check(workspace, 2, args);
+        StringAssert.Contains((string?)report["reason"], reason);
         Assert.IsNull(report["templateSha256"]);
     }
 
     [TestMethod]
-    [DataRow("", "Missing required option: --template-package")]
-    [DataRow("--unknown path", "Invalid or repeated option: --unknown")]
-    [DataRow("--sdk-version", "Invalid or repeated option: --sdk-version")]
-    [DataRow("--sdk-feed --primary-project", "Invalid or repeated option: --sdk-feed")]
-    [DataRow("--sdk-feed one --sdk-feed two", "Invalid or repeated option: --sdk-feed")]
-    public void InvalidArgumentsProduceUnableJson(string arguments, string reason)
+    public void ValidOptionsReachAssessment()
     {
         using var workspace = new Workspace("podnet-cli-");
-        string[] args = arguments.Length == 0 ? ["--repo-path", "repo"] :
-            ["--repo-path", "repo", "--template-package", "example.nupkg", .. arguments.Split(' ')];
-        var report = DetectorProcess.Check(workspace, 2, args);
-        StringAssert.Contains((string?)report["reason"], reason);
-        Assert.IsNull(report["templateSha256"]);
+        var report = DetectorProcess.Check(workspace, 2, "--template-package=missing package.nupkg", "--repo-path", "some repo");
+        StringAssert.Contains((string?)report["reason"], "Expected a local template nupkg");
+    }
+
+    [TestMethod]
+    public void ResponseFilesAreNotExpanded()
+    {
+        using var workspace = new Workspace("podnet-cli-");
+        File.WriteAllText(Path.Combine(workspace.Root, "args.rsp"), "--repo-path=repo --template-package=example.nupkg");
+        var report = DetectorProcess.Check(workspace, 2, "@args.rsp");
+        StringAssert.Contains((string?)report["reason"], "@args.rsp");
+    }
+
+    [TestMethod]
+    public void HelpSucceedsWithoutRequiredArguments()
+    {
+        using var workspace = new Workspace("podnet-cli-");
+        var (code, output, error) = DetectorProcess.Run(workspace, "--help");
+        Assert.AreEqual(0, code, error + output);
+        Assert.AreEqual("", error);
+        foreach (var option in new[] { "--repo-path", "--template-package", "--sdk-feed", "--primary-project", "--sdk-version", "--help" })
+            StringAssert.Contains(output, option);
     }
 
     [TestMethod]
@@ -311,8 +347,8 @@ public sealed class DetectorContractTests
             <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>net8.0;net9.0</TargetFrameworks></PropertyGroup>
             <ItemGroup><PackageReference Include="Managed" Version="[1.0]"/></ItemGroup>CHANGE</Project>
             """;
-        var left = Files.Folder(Path.Combine(workspace.Root, "left"));
-        var right = Files.Folder(Path.Combine(workspace.Root, "right"));
+        var left = Directory.CreateDirectory(Path.Combine(workspace.Root, "left")).FullName;
+        var right = Directory.CreateDirectory(Path.Combine(workspace.Root, "right")).FullName;
         var lp = Path.Combine(left, "P.csproj");
         var rp = Path.Combine(right, "P.csproj");
         File.WriteAllText(lp, fixture.Replace("CHANGE", ""));
