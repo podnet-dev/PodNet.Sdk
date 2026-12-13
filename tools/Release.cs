@@ -389,7 +389,11 @@ static class Release
 
     static ProcessTextOutput Run(string exe, string[] args, string? cwd = null, Dictionary<string, string?>? env = null)
     {
-        var info = new ProcessStartInfo(exe, args);
+        var info = new ProcessStartInfo(exe, args)
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
         if (cwd is not null) info.WorkingDirectory = cwd;
         // The login key is passed only to dotnet nuget push, never inherited by the SDK probe.
         info.Environment.Remove("NUGET_API_KEY");
@@ -405,6 +409,7 @@ static class Release
 
     static async Task SelfTest()
     {
+        Require(Git("rev-parse", "--is-inside-work-tree") == "true", "Run self-test in a Git checkout.");
         const string tag = "v1.3.0-preview.10";
         const string commit = "test-commit";
         var equal = MakePlan(tag, commit, [new(Sdk, TagVersion(tag)), new(Drift, TagVersion(tag))], ["v1.2.2", "v1.3.0-preview.2"]);
